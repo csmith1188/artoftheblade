@@ -101,19 +101,6 @@ app.get('/login', async (req, res) => {
       req.session.user = userRecord.username;
       req.session.userId = userRecord.id;
 
-      // Soft reconcile Formbar Blade Chests to match local authoritative count.
-      if (userRecord.formbar_id != null) {
-        dbHelpers
-          .reconcileUserChests({
-            localUserId: userRecord.id,
-            formbarUserId: userRecord.formbar_id,
-            localChests: userRecord.chests ?? 0,
-          })
-          .catch((err) => {
-            console.error('Login Blade Chest reconcile failed:', err);
-          });
-      }
-
       return req.session.save(() => {
         res.redirect('/games');
       });
@@ -185,12 +172,14 @@ app.get('/inventory', isAuthenticated, async (req, res) => {
       return res.redirect('/logout');
     }
     const inventory = await dbHelpers.getUserInventoryMap(profile.id);
+    const chests = await dbHelpers.getFormbarChestCountForUser(profile.id);
     res.render('inventory', {
       user: req.session.user,
       userId: req.session.userId,
       activeNav: 'inventory',
       profile,
       inventory,
+      chests,
       chestWeights: dbHelpers.CHEST_GRADE_WEIGHTS,
     });
   } catch (err) {
@@ -207,9 +196,10 @@ app.get('/api/inventory', isAuthenticatedApi, async (req, res) => {
       return res.status(404).json({ ok: false, error: 'User not found.' });
     }
     const inventory = await dbHelpers.getUserInventoryMap(profile.id);
+    const chests = await dbHelpers.getFormbarChestCountForUser(profile.id);
     return res.json({
       ok: true,
-      chests: profile.chests ?? 0,
+      chests,
       inventory,
     });
   } catch (err) {

@@ -6,6 +6,7 @@
     "start": "node app.js",
     "init-db": "node scripts/init-db.js",
     "reconcile-formbar-chests": "node scripts/reconcile-formbar-chests.js",
+    "migrate-local-chests-to-formbar": "node scripts/migrate-local-chests-to-formbar.js",
     "test": "node --test server/tests/*.test.js"
   },
   "description": "Art of the Blade — Formbar multiplayer spinning top arena",

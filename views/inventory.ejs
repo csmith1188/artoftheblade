@@ -31,13 +31,13 @@
           <div class="chest-action-row">
             <div class="chest-counter">
               <span class="chest-counter-label">Available Chests</span>
-              <strong class="chest-counter-val" id="chest-count"><%= profile.chests ?? 0 %></strong>
+              <strong class="chest-counter-val" id="chest-count"><%= chests ?? 0 %></strong>
             </div>
             <button
               type="button"
               class="deploy chest-open-btn"
               id="open-chest-btn"
-              <%= (profile.chests ?? 0) <= 0 ? 'disabled' : '' %>
+              <%= (chests ?? 0) <= 0 ? 'disabled' : '' %>
             >
               Open Chest
             </button>
@@ -81,7 +81,7 @@
 
   <script>
     window.__INVENTORY_BOOT__ = <%- JSON.stringify({
-      chests: profile.chests ?? 0,
+      chests: chests ?? 0,
       inventory,
     }) %>;
   </script>

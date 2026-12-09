@@ -124,11 +124,11 @@ async function initSchema() {
   const sql = fs.readFileSync(schemaPath, 'utf-8');
   await exec(sql);
 
-  // Safely migrate existing databases that predate the chests column
+  // Legacy column kept for schema compatibility; Blade Chests live on Formbar only.
   const userCols = await all('PRAGMA table_info(users)');
   const hasChests = userCols.some((c) => c.name === 'chests');
   if (!hasChests) {
-    await run('ALTER TABLE users ADD COLUMN chests INTEGER NOT NULL DEFAULT 3');
+    await run('ALTER TABLE users ADD COLUMN chests INTEGER NOT NULL DEFAULT 0');
   }
 
   await run(`
@@ -194,9 +194,10 @@ async function listUsersWithFormbarId() {
 /**
  * Push a single ledger event to Formbar and update its status.
  * @param {Object} event
+ * @returns {Promise<boolean>}
  */
 async function syncChestEventToFormbar(event) {
-  if (!event) return;
+  if (!event) return false;
   try {
     if (event.direction === 'grant') {
       await formbarInventory.grantBladeChest(event.formbar_user_id, event.quantity);
@@ -206,9 +207,10 @@ async function syncChestEventToFormbar(event) {
       throw new Error(`Unknown chest sync direction: ${event.direction}`);
     }
     await markChestEventSynced(event.id);
+    return true;
   } catch (err) {
     await markChestEventFailed(event.id, err.message);
-    console.error('Formbar Blade Chest sync failed:', {
+    console.error('Formbar Blade Chest operation failed:', {
       eventId: event.id,
       localUserId: event.local_user_id,
       formbarUserId: event.formbar_user_id,
@@ -217,11 +219,12 @@ async function syncChestEventToFormbar(event) {
       sourceKey: event.source_key,
       error: err.message,
     });
+    return false;
   }
 }
 
 /**
- * Insert an idempotent sync event and fire Formbar API asynchronously.
+ * Insert an idempotent Formbar chest event.
  * @returns {Promise<Object|null>} inserted event, or null if duplicate/skipped
  */
 async function enqueueChestSync({
@@ -235,12 +238,13 @@ async function enqueueChestSync({
 }) {
   if (formbarUserId == null) {
     console.warn(
-      `Formbar Blade Chest sync skipped (no formbar_id): source=${source} localUserId=${localUserId}`
+      `Formbar Blade Chest skipped (no formbar_id): source=${source} localUserId=${localUserId}`
     );
     return null;
   }
 
   if (!formbarInventory.isConfigured(formbarInventory.getConfig())) {
+    console.warn('Formbar Blade Chest skipped: inventory API not configured');
     return null;
   }
 
@@ -266,69 +270,86 @@ async function enqueueChestSync({
   );
 
   if (event && syncImmediately) {
-    syncChestEventToFormbar(event).catch((err) => {
-      console.error('Unexpected Formbar chest sync error:', err);
-    });
+    await syncChestEventToFormbar(event);
   }
 
   return event;
 }
 
 /**
- * Align Formbar Blade Chest qty to local authoritative chests count.
+ * Grant Blade Chests on Formbar (authoritative inventory).
+ * @returns {Promise<{ ok: boolean, skipped?: boolean, error?: string }>}
  */
-async function reconcileUserChests({ localUserId, formbarUserId, localChests }) {
+async function awardBladeChests({ localUserId, formbarUserId, quantity = 1, source, sourceKey }) {
   if (formbarUserId == null) {
-    return { ok: false, reason: 'missing_formbar_id', delta: 0 };
+    return { ok: false, error: 'Formbar account required to earn chests.' };
   }
   if (!formbarInventory.isConfigured(formbarInventory.getConfig())) {
-    return { ok: false, reason: 'unconfigured', delta: 0 };
+    return { ok: false, error: 'Formbar chest service unavailable.' };
   }
 
+  const event = await enqueueChestSync({
+    localUserId,
+    formbarUserId,
+    direction: 'grant',
+    quantity,
+    source,
+    sourceKey,
+    syncImmediately: false,
+  });
+
+  if (!event) {
+    // Duplicate source_key — already awarded.
+    return { ok: true, skipped: true };
+  }
+
+  const synced = await syncChestEventToFormbar(event);
+  if (!synced) {
+    return { ok: false, error: 'Failed to add Blade Chest to Formbar inventory.' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Read Blade Chest count from Formbar for a local user.
+ * @param {number} localUserId
+ * @returns {Promise<number>}
+ */
+async function getFormbarChestCountForUser(localUserId) {
+  const user = await get('SELECT formbar_id FROM users WHERE id = ?', [localUserId]);
+  if (!user?.formbar_id) return 0;
+  if (!formbarInventory.isConfigured(formbarInventory.getConfig())) return 0;
   try {
-    const remote = await formbarInventory.getBladeChestQuantity(formbarUserId);
-    const delta = formbarInventory.computeReconcileDelta(localChests, remote);
-    if (delta === 0) {
-      return { ok: true, delta: 0, remote };
-    }
-
-    const direction = delta > 0 ? 'grant' : 'consume';
-    const quantity = Math.abs(delta);
-    const sourceKey = `reconcile:${localUserId}:${direction}:${Date.now()}`;
-    const event = await enqueueChestSync({
-      localUserId,
-      formbarUserId,
-      direction,
-      quantity,
-      source: 'reconcile',
-      sourceKey,
-      syncImmediately: false,
-    });
-
-    if (event) {
-      await syncChestEventToFormbar(event);
-    }
-
-    return { ok: true, delta, remote };
+    return await formbarInventory.getBladeChestQuantity(user.formbar_id);
   } catch (err) {
-    console.error('Formbar Blade Chest reconcile failed:', {
-      localUserId,
-      formbarUserId,
-      error: err.message,
-    });
-    return { ok: false, reason: err.message, delta: 0 };
+    console.error('Failed to read Formbar Blade Chest count:', err.message);
+    return 0;
   }
+}
+
+async function clearLocalChestInventory(userId = null) {
+  if (userId != null) {
+    await run('UPDATE users SET chests = 0 WHERE id = ?', [userId]);
+    return;
+  }
+  await run('UPDATE users SET chests = 0');
+}
+
+async function listUsersWithLocalChests() {
+  return all(
+    `SELECT id, formbar_id, username, chests
+     FROM users
+     WHERE chests > 0
+     ORDER BY id ASC`
+  );
 }
 
 async function retryFailedChestEvents() {
   const events = await listFailedChestEvents();
   let synced = 0;
   for (const event of events) {
-    await syncChestEventToFormbar(event);
-    const refreshed = await get('SELECT status FROM formbar_chest_events WHERE id = ?', [
-      event.id,
-    ]);
-    if (refreshed?.status === 'synced') synced += 1;
+    const ok = await syncChestEventToFormbar(event);
+    if (ok) synced += 1;
   }
   return { attempted: events.length, synced };
 }
@@ -367,17 +388,16 @@ async function upsertUser({ username, formbarId = null }) {
   await ensureStarterInventory(res.lastID);
   const record = await get('SELECT * FROM users WHERE id = ?', [res.lastID]);
 
-  // New users start with 3 local chests — mirror that grant to Formbar once.
+  // New users receive 3 Blade Chests on Formbar (not local).
   if (record?.formbar_id != null) {
-    enqueueChestSync({
+    awardBladeChests({
       localUserId: record.id,
       formbarUserId: record.formbar_id,
-      direction: 'grant',
       quantity: 3,
       source: 'starter',
       sourceKey: `starter:${record.id}`,
     }).catch((err) => {
-      console.error('Failed to enqueue starter Blade Chest sync:', err);
+      console.error('Failed to grant starter Blade Chests on Formbar:', err);
     });
   }
 
@@ -451,19 +471,60 @@ function rollChestGrade() {
 }
 
 async function openChest(userId) {
-  const dec = await run(
-    'UPDATE users SET chests = chests - 1 WHERE id = ? AND chests > 0',
-    [userId]
-  );
-  if (dec.changes === 0) {
+  const user = await get('SELECT id, formbar_id FROM users WHERE id = ?', [userId]);
+  if (!user) {
+    return { ok: false, error: 'User not found.' };
+  }
+  if (user.formbar_id == null) {
+    return { ok: false, error: 'Formbar account required to open chests.' };
+  }
+  if (!formbarInventory.isConfigured(formbarInventory.getConfig())) {
+    return { ok: false, error: 'Formbar chest service unavailable.' };
+  }
+
+  let available = 0;
+  try {
+    available = await formbarInventory.getBladeChestQuantity(user.formbar_id);
+  } catch (err) {
+    console.error('Failed to read Formbar chests before open:', err.message);
+    return { ok: false, error: 'Unable to read Formbar chest inventory.' };
+  }
+
+  if (available < 1) {
     return { ok: false, error: 'No chests available to open.' };
+  }
+
+  const sourceKey = `open:${userId}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+  const event = await enqueueChestSync({
+    localUserId: userId,
+    formbarUserId: user.formbar_id,
+    direction: 'consume',
+    quantity: 1,
+    source: 'chest_open',
+    sourceKey,
+    syncImmediately: false,
+  });
+
+  if (!event) {
+    return { ok: false, error: 'Failed to reserve Blade Chest on Formbar.' };
+  }
+
+  const consumed = await syncChestEventToFormbar(event);
+  if (!consumed) {
+    return { ok: false, error: 'Failed to consume Blade Chest on Formbar.' };
   }
 
   const grade = rollChestGrade();
   const candidates = await all('SELECT * FROM items WHERE grade = ?', [grade]);
   if (!candidates.length) {
-    // Refund chest if catalog unexpectedly empty
-    await run('UPDATE users SET chests = chests + 1 WHERE id = ?', [userId]);
+    // Refund the Formbar chest if catalog is empty.
+    await awardBladeChests({
+      localUserId: userId,
+      formbarUserId: user.formbar_id,
+      quantity: 1,
+      source: 'chest_open_refund',
+      sourceKey: `refund:${sourceKey}`,
+    });
     throw new Error(`No items found in catalog for grade "${grade}"`);
   }
 
@@ -474,20 +535,12 @@ async function openChest(userId) {
   );
   const isDuplicate = Boolean(existing && existing.quantity > 0);
   const quantity = await addItemToInventory(userId, picked.id, 1);
-  const user = await get('SELECT id, chests, formbar_id FROM users WHERE id = ?', [userId]);
-  const chestsRemaining = user ? user.chests : 0;
 
-  if (user?.formbar_id != null) {
-    enqueueChestSync({
-      localUserId: userId,
-      formbarUserId: user.formbar_id,
-      direction: 'consume',
-      quantity: 1,
-      source: 'chest_open',
-      sourceKey: `open:${userId}:${chestsRemaining}:${Date.now()}`,
-    }).catch((err) => {
-      console.error('Failed to enqueue Blade Chest open sync:', err);
-    });
+  let chestsRemaining = Math.max(0, available - 1);
+  try {
+    chestsRemaining = await formbarInventory.getBladeChestQuantity(user.formbar_id);
+  } catch (_) {
+    // Keep optimistic remaining count.
   }
 
   return {
@@ -543,25 +596,19 @@ async function recordPvpMatch({
 
   if (winnerUserId != null) {
     const loserUserId = winnerUserId === p1UserId ? p2UserId : p1UserId;
-    await run(
-      'UPDATE users SET wins = wins + 1, chests = chests + 1 WHERE id = ?',
-      [winnerUserId]
-    );
+    await run('UPDATE users SET wins = wins + 1 WHERE id = ?', [winnerUserId]);
     if (loserUserId != null && loserUserId !== winnerUserId) {
       await run('UPDATE users SET losses = losses + 1 WHERE id = ?', [loserUserId]);
     }
 
     const winner = await get('SELECT formbar_id FROM users WHERE id = ?', [winnerUserId]);
     if (winner?.formbar_id != null) {
-      enqueueChestSync({
+      await awardBladeChests({
         localUserId: winnerUserId,
         formbarUserId: winner.formbar_id,
-        direction: 'grant',
         quantity: 1,
         source: 'pvp_match',
         sourceKey: `pvp:${matchInsert.lastID}`,
-      }).catch((err) => {
-        console.error('Failed to enqueue PvP Blade Chest sync:', err);
       });
     }
   }
@@ -570,21 +617,15 @@ async function recordPvpMatch({
 async function recordBotRound(userId, playerWon) {
   if (!userId) return;
   if (playerWon) {
-    await run(
-      'UPDATE users SET bot_wins = bot_wins + 1, chests = chests + 1 WHERE id = ?',
-      [userId]
-    );
+    await run('UPDATE users SET bot_wins = bot_wins + 1 WHERE id = ?', [userId]);
     const user = await get('SELECT formbar_id, bot_wins FROM users WHERE id = ?', [userId]);
     if (user?.formbar_id != null) {
-      enqueueChestSync({
+      await awardBladeChests({
         localUserId: userId,
         formbarUserId: user.formbar_id,
-        direction: 'grant',
         quantity: 1,
         source: 'bot_round',
         sourceKey: `bot:${userId}:${user.bot_wins}`,
-      }).catch((err) => {
-        console.error('Failed to enqueue bot Blade Chest sync:', err);
       });
     }
   } else {
@@ -616,6 +657,9 @@ module.exports = {
   markChestEventFailed,
   listFailedChestEvents,
   listUsersWithFormbarId,
-  reconcileUserChests,
+  listUsersWithLocalChests,
+  clearLocalChestInventory,
+  getFormbarChestCountForUser,
+  awardBladeChests,
   retryFailedChestEvents,
 };

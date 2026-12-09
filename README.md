@@ -37,9 +37,9 @@ Local Formbar.js usually runs the API at `http://localhost:420` and the client a
 2. After signing in, Formbar redirects back with `?token=` and this app validates it via `GET /api/v1/user/me`.
 3. Server logs should show `Connected to Formbar API` when `API_KEY` is set.
 
-## Blade Chest Formbar sync
+## Blade Chests (Formbar inventory)
 
-Local `users.chests` stays authoritative. Formbar inventory mirrors grants and opens.
+Formbar inventory is the **only** chest balance. Local `users.chests` is legacy and kept at `0` after migration.
 
 ### 1. Register the item on Formbar
 
@@ -57,9 +57,9 @@ Regenerate the key on Formbar (profile / API key UI against `formbarapi`), then 
 
 On startup, the app checks `/api/v1/user/me`. Socket.IO logging `Connected to Formbar API` only means the transport connected — it does **not** prove the REST API key is valid.
 
-### 3. When sync runs
+### 3. When chests change
 
-| Local event | Formbar action |
+| Game event | Formbar action |
 | --- | --- |
 | New user (starter 3 chests) | `POST` quantity 3 |
 | PvP match win | `POST` quantity 1 |
@@ -68,13 +68,19 @@ On startup, the app checks `/api/v1/user/me`. Socket.IO logging `Connected to Fo
 
 Failed Formbar calls are logged and stored in `formbar_chest_events` for retry. Duplicate source keys are ignored so retries do not double-apply.
 
-### 4. Reconcile
+### 4. One-time migration (local → Formbar)
+
+If players still have chests in the local SQLite `users.chests` column, move them to Formbar then clear local:
+
+```bash
+npm run migrate-local-chests-to-formbar
+```
+
+### 5. Retry failed Formbar events
 
 ```bash
 npm run reconcile-formbar-chests
 ```
-
-Also runs a soft reconcile after successful Formbar login.
 
 ### Tests
 
