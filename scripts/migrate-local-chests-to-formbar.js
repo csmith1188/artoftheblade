@@ -7,6 +7,7 @@
  *   1. Grant that quantity of Blade Chests on Formbar
  *   2. Only after all grants succeed, clear local chests to 0
  *
+ * Grants are rate-limited to 5 per second to avoid Formbar 429s.
  * Users without a formbar_id are reported and left untouched until linked.
  *
  * Usage: npm run migrate-local-chests-to-formbar
@@ -15,6 +16,29 @@ require('dotenv').config();
 
 const dbHelpers = require('../server/db');
 const formbarInventory = require('../server/formbarInventory');
+
+const GRANTS_PER_SECOND = 5;
+const MIN_INTERVAL_MS = Math.ceil(1000 / GRANTS_PER_SECOND);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Ensures at most GRANTS_PER_SECOND Formbar grant/consume calls.
+ * @returns {() => Promise<void>}
+ */
+function createGrantRateLimiter() {
+  let lastGrantAt = 0;
+  return async function waitForGrantSlot() {
+    const now = Date.now();
+    const waitMs = Math.max(0, lastGrantAt + MIN_INTERVAL_MS - now);
+    if (waitMs > 0) {
+      await sleep(waitMs);
+    }
+    lastGrantAt = Date.now();
+  };
+}
 
 async function main() {
   if (!formbarInventory.isConfigured(formbarInventory.getConfig())) {
@@ -33,7 +57,11 @@ async function main() {
     process.exit(0);
   }
 
-  console.log(`Migrating local chests for ${users.length} user(s) to Formbar...`);
+  const waitForGrantSlot = createGrantRateLimiter();
+
+  console.log(
+    `Migrating local chests for ${users.length} user(s) to Formbar (max ${GRANTS_PER_SECOND}/sec)...`
+  );
 
   const skipped = [];
   const failed = [];
@@ -52,6 +80,7 @@ async function main() {
       continue;
     }
 
+    await waitForGrantSlot();
     const result = await dbHelpers.awardBladeChests({
       localUserId: user.id,
       formbarUserId: user.formbar_id,
@@ -97,9 +126,16 @@ async function main() {
     await dbHelpers.clearLocalChestInventory();
   }
 
-  const retry = await dbHelpers.retryFailedChestEvents();
+  const pending = await dbHelpers.listFailedChestEvents();
+  let retriedSynced = 0;
+  for (const event of pending) {
+    await waitForGrantSlot();
+    const ok = await dbHelpers.syncChestEventToFormbar(event);
+    if (ok) retriedSynced += 1;
+  }
+
   console.log(
-    `\nDone. migrated=${migrated} chestsGranted=${totalGranted} skippedNoFormbar=${skipped.length}; retried events attempted=${retry.attempted} synced=${retry.synced}`
+    `\nDone. migrated=${migrated} chestsGranted=${totalGranted} skippedNoFormbar=${skipped.length}; retried events attempted=${pending.length} synced=${retriedSynced}`
   );
   console.log('Local in-game chest inventory cleared for migrated users.');
 
