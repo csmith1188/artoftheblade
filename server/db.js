@@ -260,17 +260,22 @@ async function enqueueChestSync({
     [localUserId, formbarUserId, direction, qty, source, sourceKey]
   );
 
-  if (insert.changes === 0) {
-    return null;
-  }
-
-  const event = await get(
+  let event = await get(
     'SELECT * FROM formbar_chest_events WHERE source = ? AND source_key = ?',
     [source, sourceKey]
   );
 
-  if (event && syncImmediately) {
+  // Duplicate insert: return existing row so callers can retry failed/pending events.
+  if (insert.changes === 0 && !event) {
+    return null;
+  }
+
+  if (event && syncImmediately && event.status !== 'synced') {
     await syncChestEventToFormbar(event);
+    event = await get(
+      'SELECT * FROM formbar_chest_events WHERE source = ? AND source_key = ?',
+      [source, sourceKey]
+    );
   }
 
   return event;
@@ -299,7 +304,10 @@ async function awardBladeChests({ localUserId, formbarUserId, quantity = 1, sour
   });
 
   if (!event) {
-    // Duplicate source_key — already awarded.
+    return { ok: false, error: 'Failed to record Blade Chest grant event.' };
+  }
+
+  if (event.status === 'synced') {
     return { ok: true, skipped: true };
   }
 
