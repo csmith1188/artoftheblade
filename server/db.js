@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const sqlite3 = require('sqlite3').verbose();
+const formbarInventory = require('./formbarInventory');
 
 const dbFile = process.env.DATABASE_FILE || './db/database.db';
 const dbDir = path.dirname(dbFile);
@@ -130,6 +131,23 @@ async function initSchema() {
     await run('ALTER TABLE users ADD COLUMN chests INTEGER NOT NULL DEFAULT 3');
   }
 
+  await run(`
+    CREATE TABLE IF NOT EXISTS formbar_chest_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      local_user_id INTEGER NOT NULL,
+      formbar_user_id INTEGER NOT NULL,
+      direction TEXT NOT NULL CHECK (direction IN ('grant', 'consume')),
+      quantity INTEGER NOT NULL DEFAULT 1,
+      source TEXT NOT NULL,
+      source_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      last_error TEXT,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      synced_at DATETIME,
+      UNIQUE (source, source_key)
+    )
+  `);
+
   await seedItems();
 
   // Backfill starter inventory for any existing users
@@ -137,6 +155,182 @@ async function initSchema() {
   for (const u of existingUsers) {
     await ensureStarterInventory(u.id);
   }
+}
+
+async function markChestEventSynced(eventId) {
+  await run(
+    `UPDATE formbar_chest_events
+     SET status = 'synced', last_error = NULL, synced_at = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+    [eventId]
+  );
+}
+
+async function markChestEventFailed(eventId, errorMessage) {
+  await run(
+    `UPDATE formbar_chest_events
+     SET status = 'failed', last_error = ?
+     WHERE id = ?`,
+    [String(errorMessage || 'Unknown error').slice(0, 500), eventId]
+  );
+}
+
+async function listFailedChestEvents() {
+  return all(
+    `SELECT * FROM formbar_chest_events
+     WHERE status IN ('pending', 'failed')
+     ORDER BY id ASC`
+  );
+}
+
+async function listUsersWithFormbarId() {
+  return all(
+    `SELECT id, formbar_id, chests, username
+     FROM users
+     WHERE formbar_id IS NOT NULL`
+  );
+}
+
+/**
+ * Push a single ledger event to Formbar and update its status.
+ * @param {Object} event
+ */
+async function syncChestEventToFormbar(event) {
+  if (!event) return;
+  try {
+    if (event.direction === 'grant') {
+      await formbarInventory.grantBladeChest(event.formbar_user_id, event.quantity);
+    } else if (event.direction === 'consume') {
+      await formbarInventory.consumeBladeChest(event.formbar_user_id, event.quantity);
+    } else {
+      throw new Error(`Unknown chest sync direction: ${event.direction}`);
+    }
+    await markChestEventSynced(event.id);
+  } catch (err) {
+    await markChestEventFailed(event.id, err.message);
+    console.error('Formbar Blade Chest sync failed:', {
+      eventId: event.id,
+      localUserId: event.local_user_id,
+      formbarUserId: event.formbar_user_id,
+      direction: event.direction,
+      source: event.source,
+      sourceKey: event.source_key,
+      error: err.message,
+    });
+  }
+}
+
+/**
+ * Insert an idempotent sync event and fire Formbar API asynchronously.
+ * @returns {Promise<Object|null>} inserted event, or null if duplicate/skipped
+ */
+async function enqueueChestSync({
+  localUserId,
+  formbarUserId,
+  direction,
+  quantity = 1,
+  source,
+  sourceKey,
+  syncImmediately = true,
+}) {
+  if (formbarUserId == null) {
+    console.warn(
+      `Formbar Blade Chest sync skipped (no formbar_id): source=${source} localUserId=${localUserId}`
+    );
+    return null;
+  }
+
+  if (!formbarInventory.isConfigured(formbarInventory.getConfig())) {
+    return null;
+  }
+
+  const qty = Number(quantity);
+  if (!Number.isInteger(qty) || qty <= 0) {
+    return null;
+  }
+
+  const insert = await run(
+    `INSERT OR IGNORE INTO formbar_chest_events (
+      local_user_id, formbar_user_id, direction, quantity, source, source_key, status
+    ) VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
+    [localUserId, formbarUserId, direction, qty, source, sourceKey]
+  );
+
+  if (insert.changes === 0) {
+    return null;
+  }
+
+  const event = await get(
+    'SELECT * FROM formbar_chest_events WHERE source = ? AND source_key = ?',
+    [source, sourceKey]
+  );
+
+  if (event && syncImmediately) {
+    syncChestEventToFormbar(event).catch((err) => {
+      console.error('Unexpected Formbar chest sync error:', err);
+    });
+  }
+
+  return event;
+}
+
+/**
+ * Align Formbar Blade Chest qty to local authoritative chests count.
+ */
+async function reconcileUserChests({ localUserId, formbarUserId, localChests }) {
+  if (formbarUserId == null) {
+    return { ok: false, reason: 'missing_formbar_id', delta: 0 };
+  }
+  if (!formbarInventory.isConfigured(formbarInventory.getConfig())) {
+    return { ok: false, reason: 'unconfigured', delta: 0 };
+  }
+
+  try {
+    const remote = await formbarInventory.getBladeChestQuantity(formbarUserId);
+    const delta = formbarInventory.computeReconcileDelta(localChests, remote);
+    if (delta === 0) {
+      return { ok: true, delta: 0, remote };
+    }
+
+    const direction = delta > 0 ? 'grant' : 'consume';
+    const quantity = Math.abs(delta);
+    const sourceKey = `reconcile:${localUserId}:${direction}:${Date.now()}`;
+    const event = await enqueueChestSync({
+      localUserId,
+      formbarUserId,
+      direction,
+      quantity,
+      source: 'reconcile',
+      sourceKey,
+      syncImmediately: false,
+    });
+
+    if (event) {
+      await syncChestEventToFormbar(event);
+    }
+
+    return { ok: true, delta, remote };
+  } catch (err) {
+    console.error('Formbar Blade Chest reconcile failed:', {
+      localUserId,
+      formbarUserId,
+      error: err.message,
+    });
+    return { ok: false, reason: err.message, delta: 0 };
+  }
+}
+
+async function retryFailedChestEvents() {
+  const events = await listFailedChestEvents();
+  let synced = 0;
+  for (const event of events) {
+    await syncChestEventToFormbar(event);
+    const refreshed = await get('SELECT status FROM formbar_chest_events WHERE id = ?', [
+      event.id,
+    ]);
+    if (refreshed?.status === 'synced') synced += 1;
+  }
+  return { attempted: events.length, synced };
 }
 
 async function upsertUser({ username, formbarId = null }) {
@@ -171,7 +365,23 @@ async function upsertUser({ username, formbarId = null }) {
     [formbarId, cleanName]
   );
   await ensureStarterInventory(res.lastID);
-  return get('SELECT * FROM users WHERE id = ?', [res.lastID]);
+  const record = await get('SELECT * FROM users WHERE id = ?', [res.lastID]);
+
+  // New users start with 3 local chests — mirror that grant to Formbar once.
+  if (record?.formbar_id != null) {
+    enqueueChestSync({
+      localUserId: record.id,
+      formbarUserId: record.formbar_id,
+      direction: 'grant',
+      quantity: 3,
+      source: 'starter',
+      sourceKey: `starter:${record.id}`,
+    }).catch((err) => {
+      console.error('Failed to enqueue starter Blade Chest sync:', err);
+    });
+  }
+
+  return record;
 }
 
 async function getUserById(id) {
@@ -264,14 +474,28 @@ async function openChest(userId) {
   );
   const isDuplicate = Boolean(existing && existing.quantity > 0);
   const quantity = await addItemToInventory(userId, picked.id, 1);
-  const user = await get('SELECT chests FROM users WHERE id = ?', [userId]);
+  const user = await get('SELECT id, chests, formbar_id FROM users WHERE id = ?', [userId]);
+  const chestsRemaining = user ? user.chests : 0;
+
+  if (user?.formbar_id != null) {
+    enqueueChestSync({
+      localUserId: userId,
+      formbarUserId: user.formbar_id,
+      direction: 'consume',
+      quantity: 1,
+      source: 'chest_open',
+      sourceKey: `open:${userId}:${chestsRemaining}:${Date.now()}`,
+    }).catch((err) => {
+      console.error('Failed to enqueue Blade Chest open sync:', err);
+    });
+  }
 
   return {
     ok: true,
     item: picked,
     quantity,
     isDuplicate,
-    chestsRemaining: user ? user.chests : 0,
+    chestsRemaining,
   };
 }
 
@@ -297,7 +521,7 @@ async function recordPvpMatch({
   p2Loadout,
   endedReason = 'completed',
 }) {
-  await run(
+  const matchInsert = await run(
     `INSERT INTO matches (
       p1_user_id, p2_user_id, p1_username, p2_username,
       p1_score, p2_score, winner_user_id,
@@ -326,6 +550,20 @@ async function recordPvpMatch({
     if (loserUserId != null && loserUserId !== winnerUserId) {
       await run('UPDATE users SET losses = losses + 1 WHERE id = ?', [loserUserId]);
     }
+
+    const winner = await get('SELECT formbar_id FROM users WHERE id = ?', [winnerUserId]);
+    if (winner?.formbar_id != null) {
+      enqueueChestSync({
+        localUserId: winnerUserId,
+        formbarUserId: winner.formbar_id,
+        direction: 'grant',
+        quantity: 1,
+        source: 'pvp_match',
+        sourceKey: `pvp:${matchInsert.lastID}`,
+      }).catch((err) => {
+        console.error('Failed to enqueue PvP Blade Chest sync:', err);
+      });
+    }
   }
 }
 
@@ -336,6 +574,19 @@ async function recordBotRound(userId, playerWon) {
       'UPDATE users SET bot_wins = bot_wins + 1, chests = chests + 1 WHERE id = ?',
       [userId]
     );
+    const user = await get('SELECT formbar_id, bot_wins FROM users WHERE id = ?', [userId]);
+    if (user?.formbar_id != null) {
+      enqueueChestSync({
+        localUserId: userId,
+        formbarUserId: user.formbar_id,
+        direction: 'grant',
+        quantity: 1,
+        source: 'bot_round',
+        sourceKey: `bot:${userId}:${user.bot_wins}`,
+      }).catch((err) => {
+        console.error('Failed to enqueue bot Blade Chest sync:', err);
+      });
+    }
   } else {
     await run('UPDATE users SET bot_losses = bot_losses + 1 WHERE id = ?', [userId]);
   }
@@ -359,4 +610,12 @@ module.exports = {
   getRecentMatches,
   recordPvpMatch,
   recordBotRound,
+  enqueueChestSync,
+  syncChestEventToFormbar,
+  markChestEventSynced,
+  markChestEventFailed,
+  listFailedChestEvents,
+  listUsersWithFormbarId,
+  reconcileUserChests,
+  retryFailedChestEvents,
 };
