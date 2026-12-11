@@ -94,6 +94,29 @@
           <div id="special-unlock-status" class="teacher-status" role="status" aria-live="polite" hidden></div>
         </section>
 
+        <section class="teacher-card">
+          <h3>Generate Blade Chests</h3>
+          <p class="teacher-card-desc">
+            Add Blade Chests to your own Formbar inventory for testing unlocks, upgrades, and trade-ups.
+          </p>
+          <label class="field-label" for="grant-chest-qty">Number of chests</label>
+          <div class="teacher-input-row">
+            <input
+              type="number"
+              id="grant-chest-qty"
+              min="1"
+              max="100"
+              step="1"
+              value="1"
+              inputmode="numeric"
+            />
+            <button type="button" id="grant-chests-btn" class="deploy">
+              Generate Chests
+            </button>
+          </div>
+          <div id="grant-chests-status" class="teacher-status" role="status" aria-live="polite" hidden></div>
+        </section>
+
         <div class="teacher-footer">
           <button type="submit" id="save-btn" class="deploy">Save Settings</button>
           <p class="teacher-hint">Personal bypass / special unlock always save. Class override / all-players bypass require class edit permission.</p>
@@ -110,6 +133,8 @@
       const quizBypassEnabledEl = document.getElementById('quiz-bypass-enabled');
       const specialUnlockAllEl = document.getElementById('special-unlock-all');
       const specialUnlockStatusEl = document.getElementById('special-unlock-status');
+      const grantChestQtyEl = document.getElementById('grant-chest-qty');
+      const grantChestsStatusEl = document.getElementById('grant-chests-status');
       const classBadgeEl = document.getElementById('class-badge');
       const classLockBannerEl = document.getElementById('class-lock-banner');
       const testResultEl = document.getElementById('test-result');
@@ -253,6 +278,48 @@
           await saveSettings({ focusSpecial: true });
         } catch (err) {
           showStatus(specialUnlockStatusEl, err.message || 'Save failed.', 'error');
+        }
+      });
+
+      document.getElementById('grant-chests-btn').addEventListener('click', async () => {
+        const quantity = Number(grantChestQtyEl.value);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+          showStatus(
+            grantChestsStatusEl,
+            'Enter a whole number of chests between 1 and 100.',
+            'error'
+          );
+          return;
+        }
+
+        showStatus(grantChestsStatusEl, 'Generating…', '');
+        try {
+          const res = await fetch('/api/teacher/grant-chests', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ quantity }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showStatus(
+              grantChestsStatusEl,
+              data.error || 'Failed to generate chests.',
+              'error'
+            );
+            return;
+          }
+          const total =
+            typeof data.chests === 'number' ? ' Formbar total: ' + data.chests + '.' : '';
+          showStatus(
+            grantChestsStatusEl,
+            'Added ' + data.granted + ' Blade Chest' + (data.granted === 1 ? '' : 's') +
+              ' to your Formbar inventory.' +
+              total +
+              ' Reload Inventory to open them.',
+            'ok'
+          );
+        } catch (err) {
+          showStatus(grantChestsStatusEl, err.message || 'Failed to generate chests.', 'error');
         }
       });
 

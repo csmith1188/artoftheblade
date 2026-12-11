@@ -687,6 +687,105 @@ async function addItemToInventory(userId, itemId, amount = 1) {
   return row ? row.quantity : amount;
 }
 
+/**
+ * Decrement (or remove) a local inventory stack.
+ * @returns {Promise<{ ok: true, quantity: number } | { ok: false, error: string }>}
+ */
+async function removeItemFromInventory(userId, itemId, amount = 1) {
+  const qty = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!userId || !itemId || qty < 1) {
+    return { ok: false, error: 'Invalid inventory remove request.' };
+  }
+
+  const row = await get(
+    'SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?',
+    [userId, itemId]
+  );
+  const have = row ? Number(row.quantity) || 0 : 0;
+  if (have < qty) {
+    return { ok: false, error: `Not enough copies of ${itemId}.` };
+  }
+
+  const next = have - qty;
+  if (next <= 0) {
+    await run('DELETE FROM user_inventory WHERE user_id = ? AND item_id = ?', [
+      userId,
+      itemId,
+    ]);
+    return { ok: true, quantity: 0 };
+  }
+
+  await run(
+    'UPDATE user_inventory SET quantity = ? WHERE user_id = ? AND item_id = ?',
+    [next, userId, itemId]
+  );
+  return { ok: true, quantity: next };
+}
+
+/**
+ * Consume a list of local item ids (duplicates allowed) in one transaction.
+ * @param {number} userId
+ * @param {string[]} itemIds
+ * @returns {Promise<{ ok: true, consumed: Record<string, number> } | { ok: false, error: string }>}
+ */
+async function consumeInventoryItems(userId, itemIds) {
+  if (!userId || !Array.isArray(itemIds)) {
+    return { ok: false, error: 'Invalid consume request.' };
+  }
+
+  /** @type {Record<string, number>} */
+  const needed = {};
+  for (const raw of itemIds) {
+    const id = String(raw || '').trim();
+    if (!id) {
+      return { ok: false, error: 'Invalid item id in consume list.' };
+    }
+    needed[id] = (needed[id] || 0) + 1;
+  }
+
+  const ids = Object.keys(needed);
+  if (!ids.length) {
+    return { ok: false, error: 'Nothing to consume.' };
+  }
+
+  for (const id of ids) {
+    const row = await get(
+      'SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?',
+      [userId, id]
+    );
+    const have = row ? Number(row.quantity) || 0 : 0;
+    if (have < needed[id]) {
+      return { ok: false, error: `Not enough copies of ${id}.` };
+    }
+  }
+
+  await run('BEGIN IMMEDIATE');
+  try {
+    for (const id of ids) {
+      const result = await removeItemFromInventory(userId, id, needed[id]);
+      if (!result.ok) {
+        await run('ROLLBACK');
+        return result;
+      }
+    }
+    await run('COMMIT');
+  } catch (err) {
+    try {
+      await run('ROLLBACK');
+    } catch {
+      // ignore rollback errors
+    }
+    throw err;
+  }
+
+  return { ok: true, consumed: needed };
+}
+
+async function getItemById(itemId) {
+  if (!itemId) return null;
+  return get('SELECT * FROM items WHERE id = ?', [itemId]);
+}
+
 function rollChestGrade() {
   const total = CHEST_LADDER_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
   let r = Math.random() * total;
@@ -961,6 +1060,9 @@ module.exports = {
   userOwnsPart,
   userOwnsSpecial,
   addItemToInventory,
+  removeItemFromInventory,
+  consumeInventoryItems,
+  getItemById,
   rollChestGrade,
   familyFromItemId,
   itemIdForFamilyGrade,

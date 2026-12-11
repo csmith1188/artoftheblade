@@ -26,6 +26,7 @@ const {
 } = require('./server/teacher-settings');
 const { validateQuizOverrideUrl, fetchQuestionsFromOverrideUrl } = require('./server/quizbank-client');
 const chestQuiz = require('./server/chestQuiz');
+const tradeUp = require('./server/tradeUp');
 
 const app = express();
 const server = http.createServer(app);
@@ -342,6 +343,56 @@ app.post('/api/chests/open', isAuthenticatedApi, (_req, res) => {
   });
 });
 
+app.get('/trade-up', isAuthenticated, async (req, res) => {
+  try {
+    await dbHelpers.ensureStarterInventory(req.session.userId);
+    const profile = await dbHelpers.getUserById(req.session.userId);
+    if (!profile) {
+      return res.redirect('/logout');
+    }
+    const inventory = await dbHelpers.getUserInventoryMap(profile.id);
+    const ownedSpecials = await dbHelpers.getFormbarSpecialOwnershipMap(profile.id);
+    res.render('trade-up', {
+      user: req.session.user,
+      userId: req.session.userId,
+      activeNav: 'inventory',
+      profile,
+      inventory,
+      ownedSpecials,
+    });
+  } catch (err) {
+    console.error('Error loading /trade-up:', err);
+    res.status(500).send('Failed to load trade-up.');
+  }
+});
+
+app.post('/api/trade-up/start', isAuthenticatedApi, async (req, res) => {
+  try {
+    const result = await tradeUp.startTradeUp(req, res);
+    if (!result.ok) {
+      const status = result.status || (result.partsConsumed ? 502 : 400);
+      return res.status(status).json(result);
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error('Error starting trade-up:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to start trade-up.' });
+  }
+});
+
+app.post('/api/trade-up/answer', isAuthenticatedApi, async (req, res) => {
+  try {
+    const result = await tradeUp.answerTradeUp(req, res);
+    if (!result.ok) {
+      return res.status(result.status || 400).json(result);
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error('Error answering trade-up quiz:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to process trade-up answer.' });
+  }
+});
+
 app.get('/profile', isAuthenticated, async (req, res) => {
   try {
     const profile = await dbHelpers.getUserById(req.session.userId);
@@ -430,6 +481,58 @@ app.post('/api/teacher/test-quiz-url', isAuthenticatedApi, requireTeacherApi, as
       error: err.message || 'Failed to verify QuizBank URL',
       code: err.code || 'QUIZ_URL_TEST_FAILED',
     });
+  }
+});
+
+app.post('/api/teacher/grant-chests', isAuthenticatedApi, requireTeacherApi, async (req, res) => {
+  try {
+    const quantity = Number(req.body?.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Enter a whole number of chests between 1 and 100.',
+      });
+    }
+
+    const formbarUserId = await chestQuiz.ensureSessionFormbarId(req);
+    if (formbarUserId == null) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Your account is missing a Formbar id. Re-login and try again.',
+      });
+    }
+
+    if (!formbarInventory.isConfigured(formbarInventory.getConfig())) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Formbar chest inventory is not configured on this server.',
+      });
+    }
+
+    const result = await dbHelpers.awardBladeChests({
+      localUserId: req.session.userId,
+      formbarUserId,
+      quantity,
+      source: 'teacher_grant',
+      sourceKey: `teacher_grant:${req.session.userId}:${Date.now()}:${quantity}`,
+    });
+
+    if (!result.ok) {
+      return res.status(502).json({
+        ok: false,
+        error: result.error || 'Failed to add Blade Chests to Formbar inventory.',
+      });
+    }
+
+    const chests = await dbHelpers.getFormbarChestCountForUser(req.session.userId);
+    return res.json({
+      ok: true,
+      granted: quantity,
+      chests,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/teacher/grant-chests error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to grant Blade Chests.' });
   }
 });
 

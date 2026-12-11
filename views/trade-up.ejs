@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Trade Up — Art of the Blade</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@400;600;700&family=Shojumaru&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div class="app">
+    <%- include('partials/nav', { user, activeNav }) %>
+
+    <main class="inventory-main trade-up-main">
+      <section class="chest-card trade-up-hero">
+        <div class="chest-card-left">
+          <span class="hub-badge hub-badge-pvp">Duplicates</span>
+          <h2 class="chest-title">Trade Up</h2>
+          <p class="chest-desc">
+            Select 10 duplicate parts (quantity 2 or more). They are removed first, then a QuizBank
+            question decides the reward. Answer correctly to receive one random part one tier above
+            the lowest grade in your selection. High trades up to a Special Ring. Wrong answers burn
+            the parts with no refund.
+          </p>
+          <p class="collection-sub">
+            <a href="/inventory" class="trade-up-back">← Back to Inventory</a>
+          </p>
+          <p class="chest-error" id="trade-error" hidden></p>
+        </div>
+
+        <div class="chest-reveal" id="trade-reveal" aria-live="polite">
+          <div class="chest-reveal-empty" id="trade-reveal-empty">
+            <span class="chest-reveal-placeholder">?</span>
+            <p>Complete a trade-up to reveal your reward.</p>
+          </div>
+          <div class="chest-reveal-content" id="trade-reveal-content" hidden></div>
+        </div>
+      </section>
+
+      <section class="collection-card trade-up-board">
+        <div class="trade-up-tray-panel">
+          <div class="trade-up-tray-head">
+            <div>
+              <h3>Trade tray</h3>
+              <p class="collection-sub">
+                <strong id="tray-count">0</strong> / 10 selected
+                <span id="tray-target" class="trade-up-target"></span>
+              </p>
+              <p class="trade-up-warn" id="tray-warn" hidden></p>
+            </div>
+            <div class="trade-up-tray-actions">
+              <button type="button" class="secondary-btn" id="tray-clear-btn" disabled>Clear</button>
+              <button type="button" class="deploy chest-open-btn" id="trade-confirm-btn" disabled>
+                Trade Up
+              </button>
+            </div>
+          </div>
+          <div class="trade-up-tray" id="trade-tray" aria-label="Selected parts for trade-up"></div>
+        </div>
+
+        <div class="trade-up-pool-head">
+          <h3>Duplicate parts</h3>
+          <p class="collection-sub">Only parts you own two or more of. Specials cannot be traded.</p>
+        </div>
+        <div class="trade-up-pool" id="trade-pool"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="quiz-modal" id="quiz-modal" hidden>
+    <div class="quiz-modal-backdrop" data-quiz-dismiss></div>
+    <div class="quiz-modal-panel" role="dialog" aria-modal="true" aria-labelledby="quiz-modal-title">
+      <div class="quiz-modal-head">
+        <h3 id="quiz-modal-title">Trade-Up Challenge</h3>
+        <p class="quiz-modal-phase" id="quiz-modal-phase"></p>
+      </div>
+      <p class="quiz-modal-prompt" id="quiz-modal-prompt"></p>
+      <div class="quiz-modal-choices" id="quiz-modal-choices"></div>
+      <p class="quiz-modal-message" id="quiz-modal-message" hidden></p>
+      <div class="quiz-modal-actions">
+        <button type="button" class="secondary-btn" id="quiz-modal-close" hidden>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.__TRADEUP_BOOT__ = <%- JSON.stringify({
+      inventory,
+      ownedSpecials: typeof ownedSpecials !== 'undefined' ? ownedSpecials : {},
+    }) %>;
+  </script>
+  <script type="module" src="/js/trade-up.js"></script>
+</body>
+</html>

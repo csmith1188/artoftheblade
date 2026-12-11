@@ -635,6 +635,8 @@ module.exports = {
   ensureSessionFormbarId,
   resolveSessionActiveClass,
   fetchQuestionsForRequest,
+  shouldBypassQuiz,
+  loadPreparedQuestion,
   startChestOpen,
   answerChestOpen,
 };

@@ -2127,6 +2127,129 @@ body {
   cursor: default;
 }
 
+a.secondary-btn.trade-up-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.trade-up-back {
+  color: var(--deploy);
+  text-decoration: none;
+}
+
+.trade-up-back:hover {
+  text-decoration: underline;
+}
+
+.trade-up-board {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.trade-up-tray-panel {
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.trade-up-tray-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 0.9rem;
+}
+
+.trade-up-tray-head h3 {
+  margin: 0;
+}
+
+.trade-up-tray-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.trade-up-target {
+  margin-left: 0.35rem;
+  color: var(--deploy);
+}
+
+.trade-up-warn {
+  margin: 0.45rem 0 0;
+  font-size: 0.9rem;
+  color: #fbbf24;
+}
+
+.trade-up-tray {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+@media (max-width: 900px) {
+  .trade-up-tray {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.trade-up-slot {
+  appearance: none;
+  position: relative;
+  aspect-ratio: 1;
+  min-height: 56px;
+  padding: 0.25rem;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.18);
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.trade-up-slot.is-empty {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.trade-up-slot:not(.is-empty):hover {
+  border-style: solid;
+  border-color: var(--danger);
+}
+
+.trade-up-slot .part-icon,
+.trade-up-slot svg {
+  width: 70%;
+  height: 70%;
+}
+
+.trade-up-slot .part-tile-tier {
+  position: absolute;
+  right: 0.2rem;
+  bottom: 0.15rem;
+  font-size: 0.65rem;
+}
+
+.trade-up-slot-num {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.trade-up-pool-head h3 {
+  margin: 0 0 0.25rem;
+}
+
+.trade-up-pool-grid .part-tile:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* ---- Teacher panel ---- */
 .teacher-main {
   display: grid;
@@ -2213,7 +2336,8 @@ body {
   margin-bottom: 0.75rem;
 }
 
-.teacher-input-row input[type="url"] {
+.teacher-input-row input[type="url"],
+.teacher-input-row input[type="number"] {
   flex: 1 1 240px;
   min-width: 0;
   padding: 0.55rem 0.7rem;
@@ -2222,6 +2346,10 @@ body {
   background: rgba(0, 0, 0, 0.25);
   color: var(--text);
   font: inherit;
+}
+
+.teacher-input-row input[type="number"] {
+  flex: 0 1 8rem;
 }
 
 .teacher-toggle {
