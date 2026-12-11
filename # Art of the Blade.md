@@ -1,5 +1,6 @@
 # Art of the Blade
 
+- lock in parts timeout
 - rainbow trail
 - framerate
 - can leave page to quit
