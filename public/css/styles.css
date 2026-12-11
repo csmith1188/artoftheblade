@@ -2245,6 +2245,23 @@ a.secondary-btn.trade-up-link {
   margin: 0 0 0.25rem;
 }
 
+/* Match inventory tile size: inventory is 4 categories × 4 part columns. */
+.trade-up-pool-grid.part-grid {
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+  .trade-up-pool-grid.part-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .trade-up-pool-grid.part-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .trade-up-pool-grid .part-tile:disabled {
   opacity: 0.45;
   cursor: default;

@@ -422,7 +422,6 @@ async function submitQuizAnswer(choiceIdx) {
         "error"
       );
       selectedIds = [];
-      renderAll();
       return;
     }
 
@@ -430,7 +429,6 @@ async function submitQuizAnswer(choiceIdx) {
       applyReward(data);
       closeQuizModal();
       selectedIds = [];
-      renderAll();
       return;
     }
 
@@ -440,7 +438,7 @@ async function submitQuizAnswer(choiceIdx) {
     closeQuizModal();
   } finally {
     busy = false;
-    updateTrayMeta();
+    renderAll();
   }
 }
 
@@ -449,7 +447,6 @@ async function handleConfirm() {
   busy = true;
   setError("");
   updateTrayMeta();
-  renderPool();
 
   const itemIds = [...selectedIds];
 
@@ -477,18 +474,15 @@ async function handleConfirm() {
 
     if (data.done) {
       applyReward(data);
-      renderAll();
       return;
     }
 
     showQuizQuestion(data);
-    renderAll();
   } catch (err) {
     setError(err.message || "Failed to start trade-up.");
-    renderAll();
   } finally {
     busy = false;
-    updateTrayMeta();
+    renderAll();
   }
 }
 
