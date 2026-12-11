@@ -219,7 +219,18 @@ async function answerTradeUp(req, _res) {
     return { ok: false, error: 'Invalid answer choice.', status: 400 };
   }
 
-  const correct = choiceIdx === active.question.correctIndex;
+  let correct;
+  try {
+    const graded = await chestQuiz.resolveQuestionCorrectness(req, active.question, choiceIdx);
+    correct = graded.isCorrect;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err.message || 'Unable to grade QuizBank answer.',
+      code: err.code || 'QUIZBANK_ERROR',
+      status: err.status || 502,
+    };
+  }
   const { lowestGrade, targetGrade } = active;
 
   if (!correct) {

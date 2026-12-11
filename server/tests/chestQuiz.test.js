@@ -7,6 +7,7 @@ const {
   shouldOfferUpgrade,
   shouldOfferSpecial,
   prepareServerQuestion,
+  prepareMasteryQuestion,
   sanitizeQuestionForClient,
 } = require('../chestQuiz');
 const { normalizeSingleQuizQuestion } = require('../quizbank-client');
@@ -98,5 +99,21 @@ describe('quiz question prep', () => {
     assert.equal(q.prompt, 'Pick one');
     assert.equal(q.correctIndex, 1);
     assert.equal(q.correctAnswer, 'B');
+  });
+
+  it('prepareMasteryQuestion keeps attemptId and omits correctIndex', () => {
+    const prepared = prepareMasteryQuestion({
+      attemptId: 42,
+      id: 7,
+      prompt: 'Mastery q?',
+      answers: ['A', 'B', 'C'],
+    });
+    assert.equal(prepared.attemptId, 42);
+    assert.equal(prepared.choices.length, 3);
+    assert.equal(prepared.correctIndex, undefined);
+
+    const client = sanitizeQuestionForClient(prepared);
+    assert.equal(client.attemptId, undefined);
+    assert.equal(client.correctIndex, undefined);
   });
 });

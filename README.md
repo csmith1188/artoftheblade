@@ -83,7 +83,7 @@ Failed Formbar calls are logged and stored in `formbar_chest_events` for retry. 
 Opening a Blade Chest is server-enforced:
 
 1. **Consume** one chest from Formbar inventory.
-2. **Unlock question** from QuizBank (class override → mastery → `DEFAULT_URL_PICK`). Wrong answer discards the chest with no part.
+2. **Unlock question** from QuizBank (class override → graded mastery attempt → `DEFAULT_URL_PICK`). Class mastery uses `POST /api/mastery/question` + `POST /api/mastery/answer` so answers write `task_mastery`. Override / default-pick stay local-graded. Wrong unlock answer discards the chest with no part.
 3. **Upgrade ladder** — after unlock, the part starts at Low. The server may ask upgrade questions for Medium, then High (internal ladder still reaches High 6% of the time for always-correct players). A wrong upgrade answer keeps the current grade and still grants the part.
 4. **Special fourth tier** — after a correct High upgrade, there is a **1/6** chance to offer a Special Ring question. Correct → random Special granted on Formbar (~1% overall). Wrong → keep the High local part (~5% High overall). Displayed rates: Low 72 / Medium 22 / High 5 / Special 1.
 

@@ -62,7 +62,7 @@ async function fetchFormbarApiJson(
       method: 'GET',
       redirect: 'manual',
       headers: {
-        API: key,
+        // Single casing only — Node fetch joins API+api into "key, key".
         api: key,
         Accept: 'application/json',
       },
@@ -85,7 +85,9 @@ async function fetchFormbarApiJson(
   }
 
   if (!resp.ok) {
-    const msg = (json && (json.error || json.message)) || `Formbar API returned ${resp.status}`;
+    const msg =
+      (json && (json.error?.message || json.error || json.message)) ||
+      `Formbar API returned ${resp.status}`;
     return { ok: false, status: resp.status, error: String(msg), raw: json };
   }
 

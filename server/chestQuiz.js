@@ -2,7 +2,8 @@ const crypto = require('crypto');
 const config = require('./config');
 const dbHelpers = require('./db');
 const {
-  fetchStudentMasteryQuestions,
+  issueStudentMasteryAttempts,
+  gradeStudentMasteryAnswer,
   fetchQuestionsFromOverrideUrl,
   fetchDefaultPickQuestions,
   normalizeSingleQuizQuestion,
@@ -122,12 +123,62 @@ function prepareServerQuestion(q) {
   };
 }
 
+/**
+ * Prepare a QuizBank graded-attempt question for display.
+ * No local correctIndex — QuizBank grades via chosenAnswer after shuffle.
+ */
+function prepareMasteryQuestion(q) {
+  const rawAnswers = Array.isArray(q.answers) ? q.answers.map((a) => String(a)) : [];
+  const choices = shuffleArray(rawAnswers.slice());
+  return {
+    attemptId: q.attemptId != null ? Number(q.attemptId) : null,
+    id: q.id ?? null,
+    prompt: String(q.prompt || ''),
+    choices,
+    hierarchy: q.hierarchy || null,
+  };
+}
+
 function sanitizeQuestionForClient(q) {
   return {
     id: q.id,
     prompt: q.prompt,
     choices: q.choices,
     hierarchy: q.hierarchy,
+  };
+}
+
+/**
+ * Grade the current session question. Mastery path uses QuizBank; local uses correctIndex.
+ * Throws QuizBank errors (caller must not mutate game state on throw).
+ */
+async function resolveQuestionCorrectness(req, currentQ, choiceIdx) {
+  if (currentQ && currentQ.attemptId != null) {
+    const chosenAnswer = currentQ.choices[choiceIdx];
+    if (chosenAnswer == null || String(chosenAnswer).trim() === '') {
+      const err = new Error('Valid choiceIdx required');
+      err.status = 400;
+      throw err;
+    }
+    const formbarId = await ensureSessionFormbarId(req);
+    const graded = await gradeStudentMasteryAnswer({
+      formbarId,
+      attemptId: currentQ.attemptId,
+      chosenAnswer: String(chosenAnswer),
+    });
+    return {
+      isCorrect: Boolean(graded.correct),
+      correctAnswerText:
+        graded.correctAnswer != null ? String(graded.correctAnswer) : '',
+      taskMastery: graded.taskMastery || null,
+    };
+  }
+
+  const isCorrect = choiceIdx === currentQ.correctIndex;
+  return {
+    isCorrect,
+    correctAnswerText: currentQ.choices[currentQ.correctIndex] || '',
+    taskMastery: null,
   };
 }
 
@@ -178,6 +229,15 @@ async function resolveSessionActiveClass(req) {
   return normalizeActiveClass(req.session.activeClass);
 }
 
+/**
+ * Pick quiz questions in strict priority order:
+ * 1. Class override URL (local grade).
+ * 2. QuizBank graded mastery attempts (one attempt per question; writeback on answer).
+ * 3. DEFAULT_URL_PICK fallback when mastery unavailable (local grade).
+ * 4. Not in a class → DEFAULT_URL_PICK (local grade).
+ *
+ * Returns { source: 'mastery'|'local', scope, questions }.
+ */
 async function fetchQuestionsForRequest(req, count = 1, options = {}) {
   const hasPreloadedClass = Object.prototype.hasOwnProperty.call(options, 'activeClass');
   const rawActiveClass = hasPreloadedClass
@@ -190,10 +250,11 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
     const settings = options.classSettings || (await getEffectiveClassSettings(activeClass));
     if (settings && settings.quizOverrideEnabled && settings.quizOverrideUrl) {
       try {
-        return await fetchQuestionsFromOverrideUrl({
+        const override = await fetchQuestionsFromOverrideUrl({
           url: settings.quizOverrideUrl,
           count,
         });
+        return { ...override, source: 'local' };
       } catch (err) {
         console.warn(
           `[ChestQuiz] Quiz override URL failed for class ${activeClass}; falling back to mastery:`,
@@ -202,15 +263,16 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
       }
     }
     try {
-      return await fetchStudentMasteryQuestions({
+      return await issueStudentMasteryAttempts({
         formbarId,
         classId: activeClass,
         count,
+        sourceApp: 'artoftheblade',
       });
     } catch (err) {
       if (config.defaultUrlPick) {
         console.warn(
-          `[ChestQuiz] Mastery unavailable for user ${formbarId} in class ${activeClass}; falling back to DEFAULT_URL_PICK.`
+          `[ChestQuiz] Mastery unavailable for user ${formbarId} in class ${activeClass} (${err.code || err.status || 'ERROR'}: ${err.message || err}); falling back to DEFAULT_URL_PICK.`
         );
         return fetchDefaultPickQuestions({ count });
       }
@@ -242,6 +304,22 @@ async function loadPreparedQuestion(req) {
     err.code = 'NO_QUESTIONS';
     throw err;
   }
+
+  if (fetched.source === 'mastery') {
+    const prepared = prepareMasteryQuestion(raw);
+    if (prepared.attemptId == null || !Array.isArray(prepared.choices) || prepared.choices.length < 2) {
+      const err = new Error('QuizBank returned an invalid mastery question.');
+      err.status = 502;
+      err.code = 'INVALID_QUESTION';
+      throw err;
+    }
+    return {
+      scope: fetched.scope || null,
+      source: 'mastery',
+      question: prepared,
+    };
+  }
+
   const normalized =
     normalizeSingleQuizQuestion(raw) ||
     (Array.isArray(raw.answers) && Number.isInteger(raw.correctIndex)
@@ -262,6 +340,7 @@ async function loadPreparedQuestion(req) {
   }
   return {
     scope: fetched.scope || null,
+    source: 'local',
     question: prepareServerQuestion(normalized),
   };
 }
@@ -443,7 +522,18 @@ async function answerChestOpen(req, res) {
     return { ok: false, error: 'Invalid answer choice.', status: 400 };
   }
 
-  const correct = choiceIdx === active.question.correctIndex;
+  let correct;
+  try {
+    const graded = await resolveQuestionCorrectness(req, active.question, choiceIdx);
+    correct = graded.isCorrect;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err.message || 'Unable to grade QuizBank answer.',
+      code: err.code || 'QUIZBANK_ERROR',
+      status: err.status || 502,
+    };
+  }
   const userId = req.session.userId;
 
   if (active.phase === 'unlock') {
@@ -631,7 +721,9 @@ module.exports = {
   shouldOfferUpgrade,
   shouldOfferSpecial,
   prepareServerQuestion,
+  prepareMasteryQuestion,
   sanitizeQuestionForClient,
+  resolveQuestionCorrectness,
   ensureSessionFormbarId,
   resolveSessionActiveClass,
   fetchQuestionsForRequest,
