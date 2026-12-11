@@ -19,7 +19,7 @@
           <span class="hub-badge hub-badge-pvp">Part Supply</span>
           <h2 class="chest-title">Blade Chests</h2>
           <p class="chest-desc">
-            Open a chest to receive one random part of any type (duplicates stack in your inventory). Win PvP matches or Bot training rounds to earn more chests.
+            Opening a chest consumes it from Formbar, then asks a QuizBank question. Answer correctly to claim a part; wrong answers discard the chest. Correct answers may unlock upgrade questions that raise the part grade, and after High a rare Special Ring question (~1% overall) grants a Formbar-only Special (odds match the rates below).
           </p>
           <div class="chest-odds" aria-label="Chest grade drop rates">
             <% chestWeights.forEach((w) => { %>
@@ -79,10 +79,27 @@
     </main>
   </div>
 
+  <div class="quiz-modal" id="quiz-modal" hidden>
+    <div class="quiz-modal-backdrop" data-quiz-dismiss></div>
+    <div class="quiz-modal-panel" role="dialog" aria-modal="true" aria-labelledby="quiz-modal-title">
+      <div class="quiz-modal-head">
+        <h3 id="quiz-modal-title">Chest Challenge</h3>
+        <p class="quiz-modal-phase" id="quiz-modal-phase"></p>
+      </div>
+      <p class="quiz-modal-prompt" id="quiz-modal-prompt"></p>
+      <div class="quiz-modal-choices" id="quiz-modal-choices"></div>
+      <p class="quiz-modal-message" id="quiz-modal-message" hidden></p>
+      <div class="quiz-modal-actions">
+        <button type="button" class="secondary-btn" id="quiz-modal-close" hidden>Close</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     window.__INVENTORY_BOOT__ = <%- JSON.stringify({
       chests: chests ?? 0,
       inventory,
+      ownedSpecials: typeof ownedSpecials !== 'undefined' ? ownedSpecials : {},
     }) %>;
   </script>
   <script type="module" src="/js/inventory.js"></script>

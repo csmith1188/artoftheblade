@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Teacher Panel — Art of the Blade</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@400;600;700&family=Shojumaru&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div class="app">
+    <%- include('partials/nav', { user, activeNav }) %>
+
+    <main class="teacher-main">
+      <header class="teacher-header">
+        <div>
+          <span class="hub-badge hub-badge-pvp">Teacher</span>
+          <h2 class="teacher-title">Teacher Panel</h2>
+          <p class="teacher-sub">
+            Signed in as <strong id="teacher-name"><%= user %></strong>
+            · <span id="class-badge" class="teacher-badge">Loading Formbar class…</span>
+          </p>
+        </div>
+        <button type="button" id="refresh-btn" class="secondary-btn">Refresh</button>
+      </header>
+
+      <div id="class-lock-banner" class="teacher-status" role="status" aria-live="polite" hidden></div>
+      <div id="save-status" class="teacher-status" role="status" aria-live="polite" hidden></div>
+
+      <form id="teacher-settings-form" class="teacher-form">
+        <section class="teacher-card">
+          <h3>QuizBank Question Override</h3>
+          <p class="teacher-card-desc">
+            When enabled for your Formbar class, Blade Chest unlock and upgrade questions come from this pick API URL instead of student mastery.
+          </p>
+          <label class="field-label" for="quiz-override-url">QuizBank Question Pick API URL</label>
+          <div class="teacher-input-row">
+            <input
+              type="url"
+              id="quiz-override-url"
+              placeholder="https://quizbank.example.com/api/..."
+              autocomplete="off"
+            />
+            <button type="button" id="test-url-btn" class="secondary-btn">Test URL</button>
+          </div>
+          <div id="test-result" class="teacher-status" role="status" aria-live="polite" hidden></div>
+
+          <label class="teacher-toggle" for="quiz-override-enabled">
+            <input type="checkbox" id="quiz-override-enabled" />
+            <span>
+              <strong>Override Normal Mastery With This Link</strong>
+              <small>Applies to players currently in this Formbar class.</small>
+            </span>
+          </label>
+        </section>
+
+        <section class="teacher-card">
+          <h3>Question Bypass</h3>
+          <label class="teacher-toggle" for="all-players-quiz-bypass">
+            <input type="checkbox" id="all-players-quiz-bypass" />
+            <span>
+              <strong>All Players Question Bypass</strong>
+              <small>Everyone in this class skips chest quizzes (odds still apply).</small>
+            </span>
+          </label>
+          <label class="teacher-toggle" for="quiz-bypass-enabled">
+            <input type="checkbox" id="quiz-bypass-enabled" checked />
+            <span>
+              <strong>Teacher Question Bypass</strong>
+              <small>Keep checked to skip chest quizzes yourself. Uncheck to answer like a student.</small>
+            </span>
+          </label>
+        </section>
+
+        <section class="teacher-card">
+          <h3>Special Parts</h3>
+          <p class="teacher-card-desc">
+            Unlock every Special Ring in your in-game inventory without Formbar ownership. Turning this off removes those unlocked specials from your local inventory (Formbar-owned specials stay).
+          </p>
+          <label class="teacher-toggle" for="special-unlock-all">
+            <input type="checkbox" id="special-unlock-all" />
+            <span>
+              <strong>Unlock All Special Parts</strong>
+              <small>Bypasses Formbar special inventory checks while enabled.</small>
+            </span>
+          </label>
+          <div class="teacher-input-row" style="margin-top: 0.85rem;">
+            <button type="button" id="special-unlock-apply-btn" class="deploy">
+              Apply Special Unlock
+            </button>
+          </div>
+          <div id="special-unlock-status" class="teacher-status" role="status" aria-live="polite" hidden></div>
+        </section>
+
+        <div class="teacher-footer">
+          <button type="submit" id="save-btn" class="deploy">Save Settings</button>
+          <p class="teacher-hint">Personal bypass / special unlock always save. Class override / all-players bypass require class edit permission.</p>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const quizOverrideUrlEl = document.getElementById('quiz-override-url');
+      const quizOverrideEnabledEl = document.getElementById('quiz-override-enabled');
+      const allPlayersQuizBypassEl = document.getElementById('all-players-quiz-bypass');
+      const quizBypassEnabledEl = document.getElementById('quiz-bypass-enabled');
+      const specialUnlockAllEl = document.getElementById('special-unlock-all');
+      const specialUnlockStatusEl = document.getElementById('special-unlock-status');
+      const classBadgeEl = document.getElementById('class-badge');
+      const classLockBannerEl = document.getElementById('class-lock-banner');
+      const testResultEl = document.getElementById('test-result');
+      const saveStatusEl = document.getElementById('save-status');
+      const formEl = document.getElementById('teacher-settings-form');
+
+      function settingsPayload() {
+        return {
+          quizOverrideUrl: quizOverrideUrlEl.value,
+          quizOverrideEnabled: quizOverrideEnabledEl.checked,
+          allPlayersQuizBypass: allPlayersQuizBypassEl.checked,
+          quizBypassEnabled: quizBypassEnabledEl.checked,
+          specialUnlockAll: specialUnlockAllEl.checked,
+        };
+      }
+
+      function showStatus(el, message, kind) {
+        if (!el) return;
+        el.hidden = !message;
+        el.textContent = message || '';
+        el.dataset.kind = kind || '';
+      }
+
+      function setClassFieldsDisabled(disabled) {
+        quizOverrideUrlEl.disabled = disabled;
+        quizOverrideEnabledEl.disabled = disabled;
+        allPlayersQuizBypassEl.disabled = disabled;
+        document.getElementById('test-url-btn').disabled = disabled;
+      }
+
+      async function loadSettings() {
+        showStatus(saveStatusEl, '', '');
+        const res = await fetch('/api/teacher/settings');
+        const data = await res.json();
+        if (!res.ok) {
+          showStatus(saveStatusEl, data.error || 'Failed to load settings.', 'error');
+          return;
+        }
+
+        document.getElementById('teacher-name').textContent = data.user || 'Teacher';
+        if (data.activeClass) {
+          classBadgeEl.textContent = 'Formbar Class #' + data.activeClass;
+          classBadgeEl.classList.remove('is-warn');
+        } else {
+          classBadgeEl.textContent = data.isApiKeyOwner ? 'Server Default' : 'No active class';
+          classBadgeEl.classList.add('is-warn');
+        }
+
+        quizOverrideUrlEl.value = data.quizOverrideUrl || '';
+        quizOverrideEnabledEl.checked = Boolean(data.quizOverrideEnabled);
+        allPlayersQuizBypassEl.checked = Boolean(data.allPlayersQuizBypass);
+        quizBypassEnabledEl.checked = Boolean(data.quizBypassEnabled);
+        specialUnlockAllEl.checked = Boolean(data.specialUnlockAll);
+
+        setClassFieldsDisabled(!data.canEditClassSettings);
+        if (data.classEditBlockedReason) {
+          showStatus(classLockBannerEl, data.classEditBlockedReason, 'warn');
+        } else {
+          showStatus(classLockBannerEl, '', '');
+        }
+      }
+
+      document.getElementById('refresh-btn').addEventListener('click', () => {
+        loadSettings().catch((err) => {
+          showStatus(saveStatusEl, err.message || 'Refresh failed.', 'error');
+        });
+      });
+
+      document.getElementById('test-url-btn').addEventListener('click', async () => {
+        showStatus(testResultEl, 'Testing URL…', '');
+        try {
+          const res = await fetch('/api/teacher/test-quiz-url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: quizOverrideUrlEl.value }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showStatus(testResultEl, data.error || 'URL test failed.', 'error');
+            return;
+          }
+          const sample = data.sampleQuestion;
+          const answers = (sample.answers || [])
+            .map((a, i) => (i === sample.correctIndex ? '✓ ' + a : a))
+            .join(' · ');
+          showStatus(
+            testResultEl,
+            'OK — sample: ' + (sample.prompt || '').slice(0, 120) + (answers ? ' | ' + answers : ''),
+            'ok'
+          );
+        } catch (err) {
+          showStatus(testResultEl, err.message || 'URL test failed.', 'error');
+        }
+      });
+
+      async function saveSettings({ focusSpecial = false } = {}) {
+        const statusEl = focusSpecial ? specialUnlockStatusEl : saveStatusEl;
+        showStatus(statusEl, 'Saving…', '');
+        const res = await fetch('/api/teacher/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(settingsPayload()),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showStatus(statusEl, data.error || 'Save failed.', 'error');
+          return data;
+        }
+        if (focusSpecial) {
+          showStatus(
+            statusEl,
+            data.specialUnlockAll
+              ? 'All Special parts unlocked (Formbar check bypassed). Reload Inventory to see them.'
+              : 'Special unlock off. Local special unlocks cleared; Formbar-owned specials remain.',
+            'ok'
+          );
+        } else {
+          showStatus(
+            saveStatusEl,
+            data.classSettingsSaved
+              ? 'Settings saved.'
+              : 'Personal settings saved. Class settings were read-only.',
+            'ok'
+          );
+        }
+        await loadSettings();
+        return data;
+      }
+
+      formEl.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await saveSettings();
+        } catch (err) {
+          showStatus(saveStatusEl, err.message || 'Save failed.', 'error');
+        }
+      });
+
+      document.getElementById('special-unlock-apply-btn').addEventListener('click', async () => {
+        try {
+          await saveSettings({ focusSpecial: true });
+        } catch (err) {
+          showStatus(specialUnlockStatusEl, err.message || 'Save failed.', 'error');
+        }
+      });
+
+      loadSettings().catch((err) => {
+        showStatus(saveStatusEl, err.message || 'Failed to load settings.', 'error');
+      });
+    })();
+  </script>
+</body>
+</html>

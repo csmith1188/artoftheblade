@@ -13,7 +13,20 @@ export const GRADE_COLORS = {
   high: { ring: "#f4d35e", pip: "#ffe082", pips: 3 },
 };
 
+function specialSilhouette(color) {
+  const stroke = color || "#f4d35e";
+  const fill = "rgba(12, 19, 27, 0.92)";
+  return `
+    <circle cx="18" cy="18" r="13.2" fill="${fill}" stroke="${stroke}" stroke-width="2.2"/>
+    <circle cx="18" cy="18" r="7.2" fill="none" stroke="${stroke}" stroke-width="1.4" stroke-opacity="0.85"/>
+    <circle cx="18" cy="18" r="2.4" fill="${stroke}"/>
+  `;
+}
+
 function slotSilhouette(slot, stroke, fill, gradeRing) {
+  if (slot === "special") {
+    return specialSilhouette(stroke);
+  }
   if (slot === "layer") {
     // Bladed outer crown ring
     return `
@@ -95,5 +108,15 @@ export function renderPartIconSvg(part, opts = {}) {
     ${slotSilhouette(part.slot, cat.primary, cat.bg, grade.ring)}
     ${focusEmblem(part.focus, cat.primary)}
     ${showPips ? gradePipsSvg(part.grade) : ""}
+  </svg>`;
+}
+
+/**
+ * @param {{ color?: string, name?: string }} special
+ */
+export function renderSpecialIconSvg(special) {
+  const color = special?.color || "#f4d35e";
+  return `<svg class="part-svg" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+    ${specialSilhouette(color)}
   </svg>`;
 }

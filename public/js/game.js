@@ -8,15 +8,18 @@ import {
   deriveStats,
   getPartById,
 } from "./shared/parts.js";
+import { getSpecialById } from "./shared/special-parts/index.js";
 import { createPartPicker } from "./partPicker.js";
-import { renderPartIconSvg } from "./partIcons.js";
+import { renderPartIconSvg, renderSpecialIconSvg } from "./partIcons.js";
 import { createRenderer, createBowlProfileRenderer } from "./render.js";
+import { polarToCartesian } from "./shared/physics.js";
 import {
   startBattleAudio,
   stopBattleAudio,
   updateBattleAudio,
   playCollisionSound,
 } from "./audio.js";
+import { loadMatchConfig, saveMatchConfig } from "./matchConfigCookie.js";
 
 const BOOT = window.__GAME_BOOT__ || {
   mode: "bot",
@@ -26,6 +29,16 @@ const BOOT = window.__GAME_BOOT__ || {
   user: "Player",
   userId: null,
 };
+
+const playParams = new URLSearchParams(window.location.search);
+const hasExplicitBotConfig =
+  playParams.has("archetype") || playParams.has("grade");
+const savedMatchConfig = loadMatchConfig();
+const botJoinConfig = saveMatchConfig(
+  hasExplicitBotConfig || !savedMatchConfig
+    ? { archetype: BOOT.archetype, grade: BOOT.grade }
+    : savedMatchConfig
+);
 
 const BASE_SIM_SPEED = 2;
 const SUMMARY_KEYS = ["attack", "defense", "mobility"];
@@ -63,6 +76,14 @@ let prevStateName = null;
 const hoveredPreview = [null, null];
 /** @type {Array<{ sync: () => void, setEnabled: (enabled: boolean) => void } | null>} */
 const partPickers = [null, null];
+
+function syncRendererSpecials() {
+  if (!roomState?.players || typeof renderer.setSpecials !== "function") return;
+  renderer.setSpecials([
+    roomState.players[0]?.loadout?.special ?? null,
+    roomState.players[1]?.loadout?.special ?? null,
+  ]);
+}
 
 function renderAll(opts) {
   const tops = roomState?.tops || [];
@@ -171,7 +192,7 @@ function renderReadOnlySummary(slot, player) {
     return;
   }
 
-  const rows = SLOT_KEYS.map((slotKey) => {
+  const combatRows = SLOT_KEYS.map((slotKey) => {
     const part = getPartById(player.loadout[slotKey]) ?? CATALOG[slotKey][0];
     return `
       <div class="loadout-summary-row" data-cat="${part.category}" data-grade="${part.grade}">
@@ -185,7 +206,21 @@ function renderReadOnlySummary(slot, player) {
     `;
   }).join("");
 
-  container.innerHTML = rows;
+  const special = getSpecialById(player.loadout?.special);
+  const specialRow = `
+    <div class="loadout-summary-row" data-cat="special">
+      <span class="loadout-summary-icon">${
+        special ? renderSpecialIconSvg(special) : ""
+      }</span>
+      <div class="loadout-summary-info">
+        <span class="loadout-summary-slot">${SLOT_META.special.label}</span>
+        <strong class="loadout-summary-name">${special ? special.name : "None"}</strong>
+        <span class="loadout-summary-meta">${special ? special.description : "No special equipped"}</span>
+      </div>
+    </div>
+  `;
+
+  container.innerHTML = specialRow + combatRows;
 }
 
 function ensurePicker(slot) {
@@ -197,13 +232,18 @@ function ensurePicker(slot) {
     player: slot,
     getLoadout: () => roomState?.players?.[slot]?.loadout || { ...STARTER_LOADOUT },
     getOwnedParts: () => roomState?.ownedParts || {},
+    getOwnedSpecials: () => roomState?.ownedSpecials || {},
     onHover: (playerIdx, partSlot, partId) => {
       hoveredPreview[playerIdx] = partSlot && partId ? { slot: partSlot, partId } : null;
       updateStatHUD();
     },
     onEquip: (playerIdx, partSlot, partId) => {
       if (!roomState || playerIdx !== roomState.yourSlot) return;
-      if ((roomState.ownedParts?.[partId] || 0) <= 0) return;
+      if (partSlot === "special") {
+        if (partId != null && (roomState.ownedSpecials?.[partId] || 0) <= 0) return;
+      } else if ((roomState.ownedParts?.[partId] || 0) <= 0) {
+        return;
+      }
       if (roomState.mode === "bot") {
         if (roomState.state !== "idle") return;
         socket.emit("bot:setPart", { slot: partSlot, partId });
@@ -359,10 +399,7 @@ socket.on("connect", () => {
   if (BOOT.mode === "pvp") {
     socket.emit("pvp:join", { matchId: BOOT.matchId });
   } else {
-    socket.emit("bot:join", {
-      archetype: BOOT.archetype,
-      grade: BOOT.grade,
-    });
+    socket.emit("bot:join", botJoinConfig);
   }
 });
 
@@ -382,9 +419,12 @@ socket.on("game:state", (nextState) => {
   roomState = nextState;
   prevStateName = nextState.state;
 
+  syncRendererSpecials();
+
   if (nextState.state === "fighting" && !wasFighting) {
     hideBanner();
     renderer.clearTrails();
+    syncRendererSpecials();
     void startBattleAudio();
   } else if (nextState.state !== "fighting" && wasFighting) {
     stopBattleAudio();
@@ -415,6 +455,15 @@ socket.on("game:tick", ({ tops, collision, round, wins, state }) => {
 
   if (collision > 0) {
     playCollisionSound(collision);
+    if (typeof renderer.spawnCollisionFx === "function") {
+      const cx = canvas.width / 2;
+      const cy = canvas.height / 2;
+      renderer.spawnCollisionFx(
+        tops,
+        collision,
+        tops.map((top) => polarToCartesian(top.r, top.theta, cx, cy))
+      );
+    }
   }
 
   updateSpinHUD();
@@ -463,21 +512,19 @@ deployBtn?.addEventListener("click", () => {
   }
 });
 
-botArchetypeSelect?.addEventListener("change", () => {
+function emitBotConfigure() {
   if (!roomState || roomState.mode !== "bot") return;
-  socket.emit("bot:configure", {
-    archetype: botArchetypeSelect.value,
+  const config = saveMatchConfig({
+    archetype: botArchetypeSelect?.value,
     grade: botGradeSelect?.value,
   });
-});
+  if (botArchetypeSelect) botArchetypeSelect.value = config.archetype;
+  if (botGradeSelect) botGradeSelect.value = config.grade;
+  socket.emit("bot:configure", config);
+}
 
-botGradeSelect?.addEventListener("change", () => {
-  if (!roomState || roomState.mode !== "bot") return;
-  socket.emit("bot:configure", {
-    archetype: botArchetypeSelect?.value,
-    grade: botGradeSelect.value,
-  });
-});
+botArchetypeSelect?.addEventListener("change", emitBotConfigure);
+botGradeSelect?.addEventListener("change", emitBotConfigure);
 
 botRerollBtn?.addEventListener("click", () => {
   if (!roomState || roomState.mode !== "bot") return;

@@ -268,6 +268,59 @@ async function getBladeChestQuantity(formbarUserId, overrides = {}) {
 }
 
 /**
+ * List raw Formbar inventory rows for a user.
+ * @param {number|string} formbarUserId
+ * @param {Object} [overrides]
+ * @returns {Promise<Array<{ id: number, name?: string, quantity?: number }>>}
+ */
+async function listUserInventory(formbarUserId, overrides = {}) {
+  if (!formbarUserId) return [];
+  const payload = await formbarFetch(
+    `/api/v1/user/${formbarUserId}/inventory/`,
+    { method: 'GET' },
+    overrides
+  );
+  return Array.isArray(payload?.data) ? payload.data : [];
+}
+
+/**
+ * Sum quantities for specific Formbar item registry ids (no name fallback).
+ * @param {number|string} formbarUserId
+ * @param {Iterable<number|string>} itemIds
+ * @param {Object} [overrides]
+ * @returns {Promise<Record<string, number>>} map of itemId string → quantity
+ */
+async function getItemQuantitiesByIds(formbarUserId, itemIds, overrides = {}) {
+  /** @type {Record<string, number>} */
+  const wanted = {};
+  for (const id of itemIds || []) {
+    const n = Number(id);
+    if (Number.isInteger(n) && n > 0) wanted[String(n)] = 0;
+  }
+  if (!formbarUserId || !Object.keys(wanted).length) return wanted;
+
+  const items = await listUserInventory(formbarUserId, overrides);
+  for (const item of items) {
+    const key = String(item.id);
+    if (Object.prototype.hasOwnProperty.call(wanted, key)) {
+      wanted[key] += Number(item.quantity) || 0;
+    }
+  }
+  return wanted;
+}
+
+/**
+ * Grant an arbitrary Formbar item by registry id.
+ * @param {number|string} formbarUserId
+ * @param {number|string} itemId
+ * @param {number} [quantity]
+ * @param {Object} [overrides]
+ */
+async function grantItem(formbarUserId, itemId, quantity = 1, overrides = {}) {
+  return grantBladeChest(formbarUserId, quantity, { ...overrides, itemId });
+}
+
+/**
  * Compute how many Blade Chests to grant (positive) or consume (negative)
  * so Formbar matches the local authoritative count.
  * @param {number} localChests
@@ -346,6 +399,9 @@ module.exports = {
   grantBladeChest,
   consumeBladeChest,
   getBladeChestQuantity,
+  listUserInventory,
+  getItemQuantitiesByIds,
+  grantItem,
   computeReconcileDelta,
   applyReconcileDelta,
   verifyInventoryPermissions,

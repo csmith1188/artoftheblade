@@ -416,6 +416,30 @@ body {
   gap: 0.35rem;
 }
 
+.part-tab-special {
+  grid-column: 1 / -1;
+}
+
+.part-tab-special.is-disabled,
+.part-tab-special:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.part-readout[data-cat="special"] {
+  border-left-color: #c9a0ff;
+}
+
+.part-tile[data-cat="special"] {
+  border-color: color-mix(in srgb, var(--special-color, #c9a0ff) 55%, rgba(143, 163, 181, 0.26));
+}
+
+.part-special-empty {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
 .part-tab {
   appearance: none;
   display: flex;
@@ -1573,6 +1597,24 @@ body {
   color: #89d4f5;
 }
 
+.odds-pill[data-grade="special"],
+.inv-badge[data-grade="special"] {
+  background: rgba(201, 160, 255, 0.18);
+  border-color: rgba(201, 160, 255, 0.55);
+  color: #e6d4ff;
+}
+
+.chest-reveal[data-grade="special"] {
+  border-color: rgba(201, 160, 255, 0.55);
+}
+
+.inv-special-empty-copy {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
 .odds-pill[data-grade="high"] {
   border-color: rgba(244, 211, 94, 0.65);
   color: #f4d35e;
@@ -1957,5 +1999,287 @@ body {
 .inv-tile.is-just-opened {
   border-color: #4ade80;
   box-shadow: 0 0 0 1px #4ade80, 0 0 12px rgba(74, 222, 128, 0.35);
+}
+
+/* ---- Chest quiz modal ---- */
+.quiz-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+.quiz-modal[hidden] {
+  display: none;
+}
+
+.quiz-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 10, 14, 0.72);
+}
+
+.quiz-modal-panel {
+  position: relative;
+  z-index: 1;
+  width: min(560px, 100%);
+  max-height: min(90vh, 720px);
+  overflow: auto;
+  padding: 1.25rem 1.35rem 1.4rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+.quiz-modal-head {
+  margin-bottom: 0.75rem;
+}
+
+.quiz-modal-head h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  letter-spacing: 0.04em;
+  color: var(--deploy);
+}
+
+.quiz-modal-phase {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.quiz-modal-prompt {
+  margin: 0 0 1rem;
+  white-space: pre-wrap;
+  line-height: 1.45;
+  font-size: 1.02rem;
+}
+
+.quiz-modal-choices {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.quiz-choice-btn {
+  text-align: left;
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.quiz-choice-btn:hover:not(:disabled) {
+  border-color: var(--p2);
+  background: rgba(0, 180, 216, 0.08);
+}
+
+.quiz-choice-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.quiz-modal-message {
+  margin: 1rem 0 0;
+  font-size: 0.95rem;
+}
+
+.quiz-modal-message[data-kind="error"] {
+  color: var(--danger);
+}
+
+.quiz-modal-message[data-kind="ok"] {
+  color: #4ade80;
+}
+
+.quiz-modal-actions {
+  margin-top: 1rem;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.secondary-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  padding: 0.45rem 0.9rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.secondary-btn:hover:not(:disabled) {
+  border-color: var(--steel);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.secondary-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---- Teacher panel ---- */
+.teacher-main {
+  display: grid;
+  gap: 1rem;
+}
+
+.teacher-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.teacher-title {
+  margin: 0.35rem 0 0.25rem;
+  font-family: var(--font-display);
+  font-size: clamp(1.6rem, 3vw, 2.1rem);
+  letter-spacing: 0.04em;
+}
+
+.teacher-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.teacher-badge {
+  display: inline-block;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--p2);
+  color: var(--p2);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.teacher-badge.is-warn {
+  border-color: var(--deploy);
+  color: var(--deploy);
+}
+
+.teacher-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.teacher-card {
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.teacher-card h3 {
+  margin: 0 0 0.35rem;
+  font-size: 1.15rem;
+}
+
+.teacher-card-desc {
+  margin: 0 0 0.9rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.teacher-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.teacher-input-row input[type="url"] {
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  font: inherit;
+}
+
+.teacher-toggle {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  margin: 0.75rem 0 0;
+  cursor: pointer;
+}
+
+.teacher-toggle input {
+  margin-top: 0.2rem;
+}
+
+.teacher-toggle strong {
+  display: block;
+}
+
+.teacher-toggle small {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.teacher-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.teacher-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.teacher-status {
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 0.9rem;
+}
+
+.teacher-status[data-kind="error"] {
+  border-color: rgba(255, 107, 107, 0.5);
+  color: var(--danger);
+}
+
+.teacher-status[data-kind="ok"] {
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #4ade80;
+}
+
+.teacher-status[data-kind="warn"] {
+  border-color: rgba(244, 211, 94, 0.45);
+  color: var(--deploy);
 }
 

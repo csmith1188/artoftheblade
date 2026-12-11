@@ -13,7 +13,10 @@ async function loadSharedModules() {
   const sharedDir = path.join(__dirname, '..', 'public', 'js', 'shared');
   const partsMod = await import(pathToFileURL(path.join(sharedDir, 'parts.js')).href);
   const physicsMod = await import(pathToFileURL(path.join(sharedDir, 'physics.js')).href);
-  return { partsMod, physicsMod };
+  const specialMod = await import(
+    pathToFileURL(path.join(sharedDir, 'special-parts', 'index.js')).href
+  );
+  return { partsMod, physicsMod, specialMod };
 }
 
 function serializeTop(top) {
@@ -65,8 +68,23 @@ function isValidPart(partsMod, slot, partId) {
   return list.some((p) => p.id === partId);
 }
 
+function isValidSpecial(specialMod, partId) {
+  if (partId == null || partId === '') return true; // unequip
+  return Boolean(specialMod.getSpecialById(partId));
+}
+
+function normalizeLoadout(partsMod, loadout) {
+  if (typeof partsMod.normalizeLoadout === 'function') {
+    return partsMod.normalizeLoadout(loadout);
+  }
+  return {
+    ...(loadout || {}),
+    special: loadout?.special ?? null,
+  };
+}
+
 async function attachGameServer(io, dbHelpers) {
-  const { partsMod, physicsMod } = await loadSharedModules();
+  const { partsMod, physicsMod, specialMod } = await loadSharedModules();
 
   /** @type {Map<number, Set<string>>} */
   const onlineUsers = new Map();
@@ -126,6 +144,7 @@ async function attachGameServer(io, dbHelpers) {
       wins: [...match.wins],
       players,
       ownedParts: { ...(match.players[viewerSlot]?.ownedParts || {}) },
+      ownedSpecials: { ...(match.players[viewerSlot]?.ownedSpecials || {}) },
       tops: match.tops.map(serializeTop),
       winnerSlot: match.winnerSlot,
       endedReason: match.endedReason,
@@ -151,6 +170,7 @@ async function attachGameServer(io, dbHelpers) {
       wins: [...room.wins],
       botConfig: { ...room.botConfig },
       ownedParts: { ...(room.ownedParts || {}) },
+      ownedSpecials: { ...(room.ownedSpecials || {}) },
       players: [
         {
           slot: 0,
@@ -342,8 +362,9 @@ async function attachGameServer(io, dbHelpers) {
             userId: p1Entry.userId,
             username: p1Entry.username,
             socketId: null,
-            loadout: { ...defaults[0] },
+            loadout: normalizeLoadout(partsMod, defaults[0]),
             ownedParts: {},
+            ownedSpecials: {},
             locked: false,
             connected: false,
             disconnectTimer: null,
@@ -352,8 +373,9 @@ async function attachGameServer(io, dbHelpers) {
             userId: p2Entry.userId,
             username: p2Entry.username,
             socketId: null,
-            loadout: { ...defaults[1] },
+            loadout: normalizeLoadout(partsMod, defaults[1]),
             ownedParts: {},
+            ownedSpecials: {},
             locked: false,
             connected: false,
             disconnectTimer: null,
@@ -437,8 +459,12 @@ async function attachGameServer(io, dbHelpers) {
       try {
         await dbHelpers.ensureStarterInventory(userId);
         const ownedParts = await dbHelpers.getUserInventoryMap(userId);
+        const ownedSpecials = await dbHelpers.getFormbarSpecialOwnershipMap(userId);
         const built = buildBotLoadout(partsMod, { archetype, grade });
-        const loadouts = [partsMod.starterLoadout(), built.loadout];
+        const loadouts = [
+          normalizeLoadout(partsMod, partsMod.starterLoadout()),
+          normalizeLoadout(partsMod, built.loadout),
+        ];
         const room = {
           socketId: socket.id,
           userId,
@@ -450,6 +476,7 @@ async function attachGameServer(io, dbHelpers) {
           botConfig: built.config,
           botName: built.botName,
           ownedParts,
+          ownedSpecials,
           loadouts,
           tops: buildIdleTops(partsMod, physicsMod, loadouts),
           simTimer: null,
@@ -466,6 +493,19 @@ async function attachGameServer(io, dbHelpers) {
     socket.on('bot:setPart', async ({ slot, partId } = {}) => {
       const room = botRooms.get(socket.id);
       if (!room || room.state !== 'idle') return;
+      if (slot === 'special') {
+        if (!isValidSpecial(specialMod, partId)) return;
+        if (partId != null && partId !== '') {
+          const owns = await dbHelpers.userOwnsSpecial(userId, partId);
+          if (!owns) return;
+          room.loadouts[0].special = partId;
+        } else {
+          room.loadouts[0].special = null;
+        }
+        room.tops = buildIdleTops(partsMod, physicsMod, room.loadouts);
+        emitBotState(room);
+        return;
+      }
       if (!isValidPart(partsMod, slot, partId)) return;
       const owns = await dbHelpers.userOwnsPart(userId, partId);
       if (!owns) return;
@@ -569,6 +609,8 @@ async function attachGameServer(io, dbHelpers) {
       try {
         await dbHelpers.ensureStarterInventory(userId);
         player.ownedParts = await dbHelpers.getUserInventoryMap(userId);
+        player.ownedSpecials = await dbHelpers.getFormbarSpecialOwnershipMap(userId);
+        player.loadout = normalizeLoadout(partsMod, player.loadout);
       } catch (err) {
         console.error('Error loading PvP inventory:', err);
       }
@@ -588,11 +630,23 @@ async function attachGameServer(io, dbHelpers) {
 
       const player = match.players[playerSlot];
       if (player.locked) return;
-      if (!isValidPart(partsMod, partSlot, partId)) return;
-      const owns = await dbHelpers.userOwnsPart(userId, partId);
-      if (!owns) return;
 
-      player.loadout[partSlot] = partId;
+      if (partSlot === 'special') {
+        if (!isValidSpecial(specialMod, partId)) return;
+        if (partId != null && partId !== '') {
+          const owns = await dbHelpers.userOwnsSpecial(userId, partId);
+          if (!owns) return;
+          player.loadout.special = partId;
+        } else {
+          player.loadout.special = null;
+        }
+      } else {
+        if (!isValidPart(partsMod, partSlot, partId)) return;
+        const owns = await dbHelpers.userOwnsPart(userId, partId);
+        if (!owns) return;
+        player.loadout[partSlot] = partId;
+      }
+
       match.tops = buildIdleTops(partsMod, physicsMod, [
         match.players[0].loadout,
         match.players[1].loadout,

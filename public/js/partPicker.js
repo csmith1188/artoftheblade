@@ -6,7 +6,8 @@ import {
   CATEGORY_META,
   getPartById,
 } from "./shared/parts.js";
-import { renderPartIconSvg } from "./partIcons.js";
+import { SPECIAL_PARTS, getSpecialById } from "./shared/special-parts/index.js";
+import { renderPartIconSvg, renderSpecialIconSvg } from "./partIcons.js";
 
 const CATEGORY_COL_HINTS = {
   attack: ["Burst", "Edge", "Spin", "Bal"],
@@ -16,18 +17,20 @@ const CATEGORY_COL_HINTS = {
 };
 
 /**
- * Mounts an inline tabbed 4x3 category-grouped part picker into rootEl.
+ * Mounts an inline tabbed part picker into rootEl.
+ * Special spans the full width above Layer / Disk / Driver.
  *
  * @param {HTMLElement} rootEl
  * @param {{
  *   player: number,
- *   getLoadout: () => { layer: string, disk: string, driver: string },
+ *   getLoadout: () => { layer: string, disk: string, driver: string, special?: string|null },
  *   getOwnedParts?: () => Record<string, number>,
+ *   getOwnedSpecials?: () => Record<string, number>,
  *   onHover: (player: number, slot: string | null, partId: string | null) => void,
- *   onEquip: (player: number, slot: string, partId: string) => void,
+ *   onEquip: (player: number, slot: string, partId: string | null) => void,
  * }} opts
  */
-export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, onHover, onEquip }) {
+export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, getOwnedSpecials, onHover, onEquip }) {
   let activeSlot = "layer";
   let enabled = true;
   let hoveredPartId = null;
@@ -38,7 +41,22 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
     return map ? Number(map[partId] || 0) : 0;
   }
 
+  function getSpecialQty(partId) {
+    if (!getOwnedSpecials) return 0;
+    const map = getOwnedSpecials();
+    return map ? Number(map[partId] || 0) : 0;
+  }
+
+  function ownedSpecialList() {
+    return SPECIAL_PARTS.filter((p) => getSpecialQty(p.id) > 0);
+  }
+
+  function hasAnySpecial() {
+    return ownedSpecialList().length > 0;
+  }
+
   function isOwned(partId) {
+    if (activeSlot === "special") return getSpecialQty(partId) > 0;
     return getOwnedQty(partId) > 0;
   }
 
@@ -60,6 +78,23 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
 
   /** @type {Record<string, HTMLButtonElement>} */
   const tabButtons = {};
+
+  const specialBtn = document.createElement("button");
+  specialBtn.type = "button";
+  specialBtn.className = "part-tab part-tab-special";
+  specialBtn.dataset.slot = "special";
+  specialBtn.setAttribute("role", "tab");
+  specialBtn.addEventListener("click", () => {
+    if (!hasAnySpecial()) return;
+    if (activeSlot === "special") return;
+    activeSlot = "special";
+    clearHover();
+    renderTabs();
+    renderGrid();
+    renderReadout(null);
+  });
+  tabButtons.special = specialBtn;
+  tabsEl.appendChild(specialBtn);
 
   for (const slot of SLOT_KEYS) {
     const btn = document.createElement("button");
@@ -89,6 +124,28 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
 
   function renderTabs() {
     const loadout = getLoadout();
+    const specialOwned = hasAnySpecial();
+
+    const special = getSpecialById(loadout.special);
+    const specialActive = activeSlot === "special";
+    specialBtn.classList.toggle("is-active", specialActive);
+    specialBtn.classList.toggle("is-disabled", !specialOwned);
+    specialBtn.disabled = !specialOwned;
+    specialBtn.setAttribute("aria-selected", String(specialActive));
+    specialBtn.setAttribute("aria-disabled", String(!specialOwned));
+    specialBtn.dataset.cat = "special";
+    specialBtn.innerHTML = `
+      <span class="part-tab-slot">${SLOT_META.special.label}</span>
+      <span class="part-tab-equipped">
+        ${
+          special
+            ? `<span class="part-tab-icon">${renderSpecialIconSvg(special)}</span>
+               <span class="part-tab-name">${special.name}</span>`
+            : `<span class="part-tab-name">${specialOwned ? "None" : "No Specials"}</span>`
+        }
+      </span>
+    `;
+
     for (const slot of SLOT_KEYS) {
       const btn = tabButtons[slot];
       const part = getPartById(loadout[slot]) ?? CATALOG[slot][0];
@@ -107,7 +164,40 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
     }
   }
 
+  function renderSpecialReadout(part) {
+    const loadout = getLoadout();
+    const equippedId = loadout.special || null;
+    const displayPart = part ?? getSpecialById(equippedId);
+    if (!displayPart) {
+      readoutEl.dataset.cat = "special";
+      delete readoutEl.dataset.grade;
+      readoutEl.classList.remove("is-preview", "is-locked");
+      readoutEl.innerHTML = `
+        <span class="part-readout-name">No Special equipped</span>
+        <span class="part-readout-meta"><span class="part-readout-focus">Optional Formbar Ring</span></span>
+      `;
+      return;
+    }
+    const isPreview = Boolean(part && part.id !== equippedId);
+    const qty = getSpecialQty(displayPart.id);
+    readoutEl.dataset.cat = "special";
+    delete readoutEl.dataset.grade;
+    readoutEl.classList.toggle("is-preview", isPreview);
+    readoutEl.classList.toggle("is-locked", qty <= 0);
+    readoutEl.innerHTML = `
+      <span class="part-readout-name">${displayPart.name}</span>
+      <span class="part-readout-meta">
+        <span class="part-readout-focus">${displayPart.description || "Special"}</span>
+        ${qty > 1 ? `<span class="part-readout-qty">×${qty}</span>` : ""}
+      </span>
+    `;
+  }
+
   function renderReadout(part) {
+    if (activeSlot === "special") {
+      renderSpecialReadout(part);
+      return;
+    }
     const loadout = getLoadout();
     const displayPart = part ?? getPartById(loadout[activeSlot]) ?? CATALOG[activeSlot][0];
     const isPreview = Boolean(part && part.id !== loadout[activeSlot]);
@@ -127,7 +217,76 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
     `;
   }
 
-  function renderGrid() {
+  function renderSpecialGrid() {
+    const loadout = getLoadout();
+    const equippedId = loadout.special || null;
+    const owned = ownedSpecialList();
+    categoriesEl.innerHTML = "";
+
+    const section = document.createElement("section");
+    section.className = "part-cat-section part-special-section";
+    section.dataset.cat = "special";
+
+    const head = document.createElement("div");
+    head.className = "part-cat-head";
+    head.innerHTML = `<span class="part-cat-title">Owned Specials</span>`;
+    section.appendChild(head);
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "part-tile part-special-none";
+    if (!equippedId) clearBtn.classList.add("is-equipped");
+    clearBtn.disabled = !enabled;
+    clearBtn.dataset.partId = "";
+    clearBtn.dataset.cat = "special";
+    clearBtn.setAttribute("aria-label", "Unequip special");
+    clearBtn.setAttribute("aria-pressed", String(!equippedId));
+    clearBtn.innerHTML = `<span class="part-tile-tier">—</span>`;
+    clearBtn.addEventListener("click", () => {
+      if (!enabled) return;
+      onEquip(player, "special", null);
+    });
+
+    const grid = document.createElement("div");
+    grid.className = "part-grid";
+    grid.appendChild(clearBtn);
+
+    if (!owned.length) {
+      const empty = document.createElement("p");
+      empty.className = "part-special-empty";
+      empty.textContent = "No specials in your Formbar inventory.";
+      section.append(grid, empty);
+      categoriesEl.appendChild(section);
+      return;
+    }
+
+    for (const part of owned) {
+      const qty = getSpecialQty(part.id);
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "part-tile";
+      if (part.id === equippedId) tile.classList.add("is-equipped");
+      tile.disabled = !enabled;
+      tile.dataset.partId = part.id;
+      tile.dataset.cat = "special";
+      tile.style.setProperty("--special-color", part.color);
+      tile.setAttribute(
+        "aria-label",
+        `${part.name}${qty > 1 ? `, owned x${qty}` : ""}`
+      );
+      tile.setAttribute("aria-pressed", String(part.id === equippedId));
+      tile.innerHTML = `
+        ${renderSpecialIconSvg(part)}
+        ${qty > 1 ? `<span class="part-tile-qty">×${qty}</span>` : ""}
+      `;
+      grid.appendChild(tile);
+    }
+
+    section.appendChild(grid);
+    categoriesEl.appendChild(section);
+  }
+
+  function renderCombatGrid() {
     const loadout = getLoadout();
     const equippedId = loadout[activeSlot];
     const slotParts = CATALOG[activeSlot];
@@ -190,15 +349,36 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
     }
   }
 
+  function renderGrid() {
+    if (activeSlot === "special") {
+      renderSpecialGrid();
+    } else {
+      renderCombatGrid();
+    }
+  }
+
+  function resolveHoverPart(partId) {
+    if (activeSlot === "special") return getSpecialById(partId);
+    return getPartById(partId);
+  }
+
   categoriesEl.addEventListener("mouseover", (e) => {
     const target = e.target;
     if (!(target instanceof Element)) return;
     const tile = target.closest(".part-tile");
     if (!(tile instanceof HTMLButtonElement)) return;
+    if (tile.classList.contains("part-special-none")) {
+      if (hoveredPartId !== null) {
+        hoveredPartId = null;
+        onHover(player, null, null);
+        renderReadout(null);
+      }
+      return;
+    }
     const partId = tile.dataset.partId;
     if (!partId || partId === hoveredPartId) return;
     hoveredPartId = partId;
-    const part = getPartById(partId);
+    const part = resolveHoverPart(partId);
     renderReadout(part);
     onHover(player, activeSlot, partId);
   });
@@ -212,10 +392,11 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
     if (!(target instanceof Element)) return;
     const tile = target.closest(".part-tile");
     if (!(tile instanceof HTMLButtonElement)) return;
+    if (tile.classList.contains("part-special-none")) return;
     const partId = tile.dataset.partId;
     if (!partId || partId === hoveredPartId) return;
     hoveredPartId = partId;
-    const part = getPartById(partId);
+    const part = resolveHoverPart(partId);
     renderReadout(part);
     onHover(player, activeSlot, partId);
   });
@@ -232,13 +413,30 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
     if (!(target instanceof Element)) return;
     const tile = target.closest(".part-tile");
     if (!(tile instanceof HTMLButtonElement)) return;
+    if (tile.classList.contains("part-special-none")) return;
     const partId = tile.dataset.partId;
-    if (!partId || !isOwned(partId)) return;
+    if (!partId) return;
+    if (activeSlot === "special") {
+      if (getSpecialQty(partId) <= 0) return;
+      onEquip(player, "special", partId);
+      return;
+    }
+    if (!isOwned(partId)) return;
     onEquip(player, activeSlot, partId);
   });
 
   function sync() {
+    if (activeSlot === "special" && !hasAnySpecial()) {
+      activeSlot = "layer";
+      renderGrid();
+    }
     renderTabs();
+    if (activeSlot === "special") {
+      renderGrid();
+      renderReadout(hoveredPartId ? getSpecialById(hoveredPartId) : null);
+      return;
+    }
+
     const loadout = getLoadout();
     const equippedId = loadout[activeSlot];
     const tiles = categoriesEl.querySelectorAll(".part-tile");
@@ -276,10 +474,19 @@ export function createPartPicker(rootEl, { player, getLoadout, getOwnedParts, on
     for (const tile of tiles) {
       if (tile instanceof HTMLButtonElement) {
         tile.disabled = !enabled;
+        if (tile.classList.contains("part-special-none")) {
+          tile.setAttribute("aria-disabled", String(!enabled));
+          continue;
+        }
         const partId = tile.dataset.partId;
-        tile.setAttribute("aria-disabled", String(!enabled || !(partId && isOwned(partId))));
+        const owned =
+          activeSlot === "special"
+            ? Boolean(partId && getSpecialQty(partId) > 0)
+            : Boolean(partId && isOwned(partId));
+        tile.setAttribute("aria-disabled", String(!enabled || !owned));
       }
     }
+    specialBtn.disabled = !hasAnySpecial();
     if (!enabled) {
       clearHover();
     }

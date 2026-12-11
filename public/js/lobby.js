@@ -1,13 +1,46 @@
 /* global io */
 
+import { loadMatchConfig, saveMatchConfig } from "./matchConfigCookie.js";
+
 const onlineCountEl = document.getElementById("online-count");
 const queueCountEl = document.getElementById("queue-count");
 const queueStatusEl = document.getElementById("queue-status");
 const joinBtn = document.getElementById("queue-join-btn");
 const cancelBtn = document.getElementById("queue-cancel-btn");
+const botArchetypeSelect = document.getElementById("bot-archetype");
+const botGradeSelect = document.getElementById("bot-grade");
+const botForm = document.querySelector(".bot-form");
 
 const socket = io();
 let searching = false;
+
+function currentBotConfig() {
+  return {
+    archetype: botArchetypeSelect?.value || "random",
+    grade: botGradeSelect?.value || "medium",
+  };
+}
+
+function applyBotConfigToForm(config) {
+  if (!config) return;
+  if (botArchetypeSelect && config.archetype) {
+    botArchetypeSelect.value = config.archetype;
+  }
+  if (botGradeSelect && config.grade) {
+    botGradeSelect.value = config.grade;
+  }
+}
+
+function persistBotConfig() {
+  if (!botArchetypeSelect && !botGradeSelect) return;
+  saveMatchConfig(currentBotConfig());
+}
+
+applyBotConfigToForm(loadMatchConfig());
+
+botArchetypeSelect?.addEventListener("change", persistBotConfig);
+botGradeSelect?.addEventListener("change", persistBotConfig);
+botForm?.addEventListener("submit", persistBotConfig);
 
 function renderQueueUI() {
   if (searching) {

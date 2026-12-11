@@ -18,12 +18,16 @@ export const STAT_CATEGORIES = {
   mobility: ["launch", "grip", "bank"],
 };
 
+/** Combat slots shown as the 3-column picker row (Special is separate). */
 export const SLOT_KEYS = ["layer", "disk", "driver"];
+/** Inventory tab order: Special first, then combat slots. */
+export const INVENTORY_SLOT_KEYS = ["special", "layer", "disk", "driver"];
 export const CATEGORY_KEYS = ["attack", "defense", "mobility", "balanced"];
 export const FOCUS_KEYS = ["col0", "col1", "col2", "balanced"];
 export const GRADE_KEYS = ["low", "medium", "high"];
 
 export const SLOT_META = {
+  special: { label: "Special", noun: "Ring" },
   layer: { label: "Layer", noun: "Crown" },
   disk: { label: "Disk", noun: "Ring" },
   driver: { label: "Driver", noun: "Tip" },
@@ -258,13 +262,14 @@ export function summarizeStats(s) {
 }
 
 /**
- * @param {{ layer: string, disk: string, driver: string }} loadout
+ * @param {{ layer: string, disk: string, driver: string, special?: string|null }} loadout
  * @returns {TopStats}
  */
 export function deriveStats(loadout) {
   const layer = getPartById(loadout.layer) ?? LAYERS[0];
   const disk = getPartById(loadout.disk) ?? DISKS[0];
   const driver = getPartById(loadout.driver) ?? DRIVERS[0];
+  // Specials are Formbar-backed cosmetic plugins and do not affect stats.
   const parts = [layer, disk, driver];
 
   /** @type {Record<string, number>} */
@@ -297,17 +302,35 @@ export const STARTER_LOADOUT = {
   layer: "layer-balanced-balanced-low",
   disk: "disk-balanced-balanced-low",
   driver: "driver-balanced-balanced-low",
+  special: null,
 };
 
-export const STARTER_PART_IDS = Object.values(STARTER_LOADOUT);
+export const STARTER_PART_IDS = ["layer", "disk", "driver"].map(
+  (slot) => STARTER_LOADOUT[slot]
+);
 
 export function starterLoadout() {
-  return { ...STARTER_LOADOUT };
+  return { ...STARTER_LOADOUT, special: null };
 }
 
 export function defaultLoadouts() {
-  return [
-    { ...STARTER_LOADOUT },
-    { ...STARTER_LOADOUT },
-  ];
+  return [starterLoadout(), starterLoadout()];
+}
+
+/**
+ * Normalize a loadout so combat slots are valid strings and special is null|id.
+ * @param {object|null|undefined} loadout
+ */
+export function normalizeLoadout(loadout) {
+  const base = starterLoadout();
+  if (!loadout || typeof loadout !== "object") return base;
+  return {
+    layer: typeof loadout.layer === "string" ? loadout.layer : base.layer,
+    disk: typeof loadout.disk === "string" ? loadout.disk : base.disk,
+    driver: typeof loadout.driver === "string" ? loadout.driver : base.driver,
+    special:
+      loadout.special == null || loadout.special === ""
+        ? null
+        : String(loadout.special),
+  };
 }

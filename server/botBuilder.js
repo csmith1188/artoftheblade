@@ -44,6 +44,8 @@ function buildBotLoadout(partsMod, rawConfig = {}) {
     }
     loadout[slot] = pickRandom(candidates).id;
   }
+  // Bots do not equip Formbar Special plugins.
+  loadout.special = null;
 
   const botName = `${ARCHETYPE_LABELS[config.archetype]} Bot (${GRADE_LABELS[config.grade]})`;
   return { loadout, config, botName };

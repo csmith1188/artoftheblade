@@ -3,6 +3,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const sqlite3 = require('sqlite3').verbose();
 const formbarInventory = require('./formbarInventory');
+const config = require('./config');
 
 const dbFile = process.env.DATABASE_FILE || './db/database.db';
 const dbDir = path.dirname(dbFile);
@@ -18,11 +19,44 @@ const db = new sqlite3.Database(dbFile, (err) => {
   }
 });
 
+/** Displayed always-correct rates after the Special fourth tier (High 5% + Special 1%). */
 const CHEST_GRADE_WEIGHTS = [
+  { grade: 'low', weight: 72 },
+  { grade: 'medium', weight: 22 },
+  { grade: 'high', weight: 5 },
+  { grade: 'special', weight: 1 },
+];
+
+/**
+ * Internal Low→Medium→High ladder weights (High remains 6% before the 1/6 Special split).
+ */
+const CHEST_LADDER_WEIGHTS = [
   { grade: 'low', weight: 72 },
   { grade: 'medium', weight: 22 },
   { grade: 'high', weight: 6 },
 ];
+
+/** P(offer Special | just earned High). 6% × 1/6 = 1% overall. */
+const SPECIAL_OFFER_CHANCE = 1 / 6;
+
+/** @type {Promise<object>|null} */
+let specialPartsModPromise = null;
+
+function loadSpecialPartsMod() {
+  if (!specialPartsModPromise) {
+    const specialPath = path.join(
+      __dirname,
+      '..',
+      'public',
+      'js',
+      'shared',
+      'special-parts',
+      'index.js'
+    );
+    specialPartsModPromise = import(pathToFileURL(specialPath).href);
+  }
+  return specialPartsModPromise;
+}
 
 const STARTER_PART_IDS = [
   'layer-balanced-balanced-low',
@@ -155,6 +189,9 @@ async function initSchema() {
   for (const u of existingUsers) {
     await ensureStarterInventory(u.id);
   }
+
+  const { ensureTeacherSettingsTables } = require('./teacher-settings');
+  await ensureTeacherSettingsTables();
 }
 
 async function markChestEventSynced(eventId) {
@@ -323,6 +360,188 @@ async function awardBladeChests({ localUserId, formbarUserId, quantity = 1, sour
  * @param {number} localUserId
  * @returns {Promise<number>}
  */
+/**
+ * @param {string} specialId
+ * @returns {number|null}
+ */
+function getConfiguredSpecialItemId(specialId) {
+  const id = config.formbarSpecialItemIds?.[specialId];
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * Build an ownership map granting every registered Special (teacher unlock).
+ * @returns {Promise<Record<string, number>>}
+ */
+async function buildAllSpecialsOwnershipMap() {
+  const specialMod = await loadSpecialPartsMod();
+  /** @type {Record<string, number>} */
+  const owned = {};
+  for (const id of specialMod.SPECIAL_PART_IDS || []) {
+    owned[id] = 1;
+  }
+  return owned;
+}
+
+/**
+ * Remove any local user_inventory rows for Special plugin ids (teacher unlock cleanup).
+ * @param {number} userId
+ */
+async function clearLocalSpecialInventory(userId) {
+  if (userId == null) return;
+  const specialMod = await loadSpecialPartsMod();
+  const ids = specialMod.SPECIAL_PART_IDS || [];
+  if (!ids.length) return;
+  const placeholders = ids.map(() => '?').join(', ');
+  await run(
+    `DELETE FROM user_inventory WHERE user_id = ? AND item_id IN (${placeholders})`,
+    [userId, ...ids]
+  );
+}
+
+/**
+ * Map Formbar-owned special plugins for a local user.
+ * Teachers with special unlock-all bypass Formbar and own every Special.
+ * @param {number} localUserId
+ * @returns {Promise<Record<string, number>>}
+ */
+async function getFormbarSpecialOwnershipMap(localUserId) {
+  try {
+    const { getTeacherSpecialUnlockAll } = require('./teacher-settings');
+    if (await getTeacherSpecialUnlockAll(localUserId)) {
+      return buildAllSpecialsOwnershipMap();
+    }
+  } catch (err) {
+    console.warn('Special unlock-all check failed:', err.message);
+  }
+
+  const user = await get('SELECT formbar_id FROM users WHERE id = ?', [localUserId]);
+  if (!user?.formbar_id) return {};
+
+  const specialMod = await loadSpecialPartsMod();
+  const ids = specialMod.SPECIAL_PART_IDS || [];
+  /** @type {number[]} */
+  const formbarIds = [];
+  /** @type {Map<number, string>} */
+  const formbarToSpecial = new Map();
+  for (const specialId of ids) {
+    const itemId = getConfiguredSpecialItemId(specialId);
+    if (itemId != null) {
+      formbarIds.push(itemId);
+      formbarToSpecial.set(itemId, specialId);
+    }
+  }
+  if (!formbarIds.length) return {};
+
+  try {
+    const qtyByFormbarId = await formbarInventory.getItemQuantitiesByIds(
+      user.formbar_id,
+      formbarIds
+    );
+    /** @type {Record<string, number>} */
+    const owned = {};
+    for (const [formbarId, qty] of Object.entries(qtyByFormbarId)) {
+      const specialId = formbarToSpecial.get(Number(formbarId));
+      if (specialId && qty > 0) owned[specialId] = qty;
+    }
+    return owned;
+  } catch (err) {
+    console.error('Failed to read Formbar special inventory:', err.message);
+    return {};
+  }
+}
+
+/**
+ * @returns {Promise<string|null>}
+ */
+async function pickRandomSpecialId() {
+  const specialMod = await loadSpecialPartsMod();
+  const ids = specialMod.SPECIAL_PART_IDS || [];
+  const configured = ids.filter((id) => getConfiguredSpecialItemId(id) != null);
+  const pool = configured.length ? configured : ids;
+  if (!pool.length) return null;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/**
+ * Grant a Special plugin item onto Formbar inventory.
+ * @param {number} localUserId
+ * @param {string} [specialId]
+ */
+async function grantSpecialPart(localUserId, specialId = null) {
+  const user = await get('SELECT id, formbar_id FROM users WHERE id = ?', [localUserId]);
+  if (!user) {
+    return { ok: false, error: 'User not found.' };
+  }
+  if (user.formbar_id == null) {
+    return { ok: false, error: 'Formbar account required to receive Special parts.' };
+  }
+
+  const pickedId = specialId || (await pickRandomSpecialId());
+  if (!pickedId) {
+    return { ok: false, error: 'No Special parts are registered.' };
+  }
+
+  const specialMod = await loadSpecialPartsMod();
+  const part = specialMod.getSpecialById(pickedId);
+  if (!part) {
+    return { ok: false, error: `Unknown Special "${pickedId}".` };
+  }
+
+  const itemId = getConfiguredSpecialItemId(pickedId);
+  if (itemId == null) {
+    return {
+      ok: false,
+      error: `Formbar item id for Special "${pickedId}" is not configured (FORMBAR_SPECIAL_ITEM_IDS).`,
+    };
+  }
+
+  if (!formbarInventory.isConfigured(formbarInventory.getConfig({ itemId }))) {
+    return { ok: false, error: 'Formbar inventory service unavailable.' };
+  }
+
+  try {
+    await formbarInventory.grantItem(user.formbar_id, itemId, 1);
+  } catch (err) {
+    console.error('Failed to grant Formbar Special:', err.message);
+    return { ok: false, error: err.message || 'Failed to grant Special on Formbar.' };
+  }
+
+  let quantity = 1;
+  try {
+    const map = await getFormbarSpecialOwnershipMap(localUserId);
+    quantity = map[pickedId] || 1;
+  } catch {
+    // keep optimistic qty
+  }
+
+  return {
+    ok: true,
+    kind: 'special',
+    item: {
+      id: part.id,
+      name: part.name,
+      slot: 'special',
+      formbarName: part.formbarName,
+      color: part.color,
+      description: part.description,
+    },
+    quantity,
+    isDuplicate: quantity > 1,
+  };
+}
+
+/**
+ * @param {number} localUserId
+ * @param {string} specialId
+ * @returns {Promise<boolean>}
+ */
+async function userOwnsSpecial(localUserId, specialId) {
+  if (!specialId) return false;
+  const map = await getFormbarSpecialOwnershipMap(localUserId);
+  return (map[specialId] || 0) > 0;
+}
+
 async function getFormbarChestCountForUser(localUserId) {
   const user = await get('SELECT formbar_id FROM users WHERE id = ?', [localUserId]);
   if (!user?.formbar_id) return 0;
@@ -469,16 +688,33 @@ async function addItemToInventory(userId, itemId, amount = 1) {
 }
 
 function rollChestGrade() {
-  const total = CHEST_GRADE_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
+  const total = CHEST_LADDER_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
   let r = Math.random() * total;
-  for (const entry of CHEST_GRADE_WEIGHTS) {
+  for (const entry of CHEST_LADDER_WEIGHTS) {
     r -= entry.weight;
     if (r < 0) return entry.grade;
   }
   return 'low';
 }
 
-async function openChest(userId) {
+/**
+ * Parse part family prefix from an item id: `slot-category-focus` (grade stripped).
+ */
+function familyFromItemId(itemId) {
+  const parts = String(itemId || '').split('-');
+  if (parts.length < 4) return null;
+  return parts.slice(0, -1).join('-');
+}
+
+function itemIdForFamilyGrade(family, grade) {
+  return `${family}-${grade}`;
+}
+
+/**
+ * Consume one Blade Chest from Formbar inventory (ledger + DELETE).
+ * Does not grant a part — callers run the quiz / upgrade ladder next.
+ */
+async function consumeChestForOpen(userId) {
   const user = await get('SELECT id, formbar_id FROM users WHERE id = ?', [userId]);
   if (!user) {
     return { ok: false, error: 'User not found.' };
@@ -522,28 +758,6 @@ async function openChest(userId) {
     return { ok: false, error: 'Failed to consume Blade Chest on Formbar.' };
   }
 
-  const grade = rollChestGrade();
-  const candidates = await all('SELECT * FROM items WHERE grade = ?', [grade]);
-  if (!candidates.length) {
-    // Refund the Formbar chest if catalog is empty.
-    await awardBladeChests({
-      localUserId: userId,
-      formbarUserId: user.formbar_id,
-      quantity: 1,
-      source: 'chest_open_refund',
-      sourceKey: `refund:${sourceKey}`,
-    });
-    throw new Error(`No items found in catalog for grade "${grade}"`);
-  }
-
-  const picked = candidates[Math.floor(Math.random() * candidates.length)];
-  const existing = await get(
-    'SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?',
-    [userId, picked.id]
-  );
-  const isDuplicate = Boolean(existing && existing.quantity > 0);
-  const quantity = await addItemToInventory(userId, picked.id, 1);
-
   let chestsRemaining = Math.max(0, available - 1);
   try {
     chestsRemaining = await formbarInventory.getBladeChestQuantity(user.formbar_id);
@@ -553,10 +767,106 @@ async function openChest(userId) {
 
   return {
     ok: true,
+    sourceKey,
+    formbarId: user.formbar_id,
+    chestsRemaining,
+  };
+}
+
+/**
+ * Pick a random part family (slot-category-focus) from the catalog.
+ */
+async function pickRandomPartFamily() {
+  const rows = await all('SELECT id FROM items WHERE grade = ?', ['low']);
+  if (!rows.length) {
+    const any = await all('SELECT id FROM items LIMIT 200');
+    if (!any.length) return null;
+    const families = [
+      ...new Set(any.map((r) => familyFromItemId(r.id)).filter(Boolean)),
+    ];
+    if (!families.length) return null;
+    return families[Math.floor(Math.random() * families.length)];
+  }
+  const picked = rows[Math.floor(Math.random() * rows.length)];
+  return familyFromItemId(picked.id);
+}
+
+/**
+ * Grant one catalog part at the given grade (optionally locked to a family).
+ */
+async function grantChestPart(userId, grade, family = null) {
+  const user = await get('SELECT id, formbar_id FROM users WHERE id = ?', [userId]);
+  if (!user) {
+    return { ok: false, error: 'User not found.' };
+  }
+
+  let picked = null;
+  if (family) {
+    const itemId = itemIdForFamilyGrade(family, grade);
+    picked = await get('SELECT * FROM items WHERE id = ?', [itemId]);
+    if (!picked) {
+      // Family/grade mismatch — fall back to any item of that grade.
+      const candidates = await all('SELECT * FROM items WHERE grade = ?', [grade]);
+      if (candidates.length) {
+        picked = candidates[Math.floor(Math.random() * candidates.length)];
+      }
+    }
+  } else {
+    const candidates = await all('SELECT * FROM items WHERE grade = ?', [grade]);
+    if (candidates.length) {
+      picked = candidates[Math.floor(Math.random() * candidates.length)];
+    }
+  }
+
+  if (!picked) {
+    if (user.formbar_id != null) {
+      await awardBladeChests({
+        localUserId: userId,
+        formbarUserId: user.formbar_id,
+        quantity: 1,
+        source: 'chest_open_refund',
+        sourceKey: `refund:empty-catalog:${userId}:${Date.now()}`,
+      });
+    }
+    return { ok: false, error: `No items found in catalog for grade "${grade}".` };
+  }
+
+  const existing = await get(
+    'SELECT quantity FROM user_inventory WHERE user_id = ? AND item_id = ?',
+    [userId, picked.id]
+  );
+  const isDuplicate = Boolean(existing && existing.quantity > 0);
+  const quantity = await addItemToInventory(userId, picked.id, 1);
+
+  return {
+    ok: true,
     item: picked,
     quantity,
     isDuplicate,
-    chestsRemaining,
+    grade: picked.grade,
+    family: familyFromItemId(picked.id),
+  };
+}
+
+/**
+ * Legacy single-shot open (consume + weighted grade). Prefer quiz-gated start/answer.
+ */
+async function openChest(userId) {
+  const consumed = await consumeChestForOpen(userId);
+  if (!consumed.ok) return consumed;
+
+  const grade = rollChestGrade();
+  const grant = await grantChestPart(userId, grade);
+  if (!grant.ok) {
+    return grant;
+  }
+
+  return {
+    ok: true,
+    item: grant.item,
+    quantity: grant.quantity,
+    isDuplicate: grant.isDuplicate,
+    chestsRemaining: consumed.chestsRemaining,
   };
 }
 
@@ -626,16 +936,6 @@ async function recordBotRound(userId, playerWon) {
   if (!userId) return;
   if (playerWon) {
     await run('UPDATE users SET bot_wins = bot_wins + 1 WHERE id = ?', [userId]);
-    const user = await get('SELECT formbar_id, bot_wins FROM users WHERE id = ?', [userId]);
-    if (user?.formbar_id != null) {
-      await awardBladeChests({
-        localUserId: userId,
-        formbarUserId: user.formbar_id,
-        quantity: 1,
-        source: 'bot_round',
-        sourceKey: `bot:${userId}:${user.bot_wins}`,
-      });
-    }
   } else {
     await run('UPDATE users SET bot_losses = bot_losses + 1 WHERE id = ?', [userId]);
   }
@@ -643,7 +943,12 @@ async function recordBotRound(userId, playerWon) {
 
 module.exports = {
   db,
+  run,
+  get,
+  all,
   CHEST_GRADE_WEIGHTS,
+  CHEST_LADDER_WEIGHTS,
+  SPECIAL_OFFER_CHANCE,
   STARTER_PART_IDS,
   initSchema,
   seedItems,
@@ -654,7 +959,20 @@ module.exports = {
   getUserInventoryMap,
   getUserInventoryItems,
   userOwnsPart,
+  userOwnsSpecial,
   addItemToInventory,
+  rollChestGrade,
+  familyFromItemId,
+  itemIdForFamilyGrade,
+  consumeChestForOpen,
+  pickRandomPartFamily,
+  pickRandomSpecialId,
+  grantChestPart,
+  grantSpecialPart,
+  getFormbarSpecialOwnershipMap,
+  buildAllSpecialsOwnershipMap,
+  clearLocalSpecialInventory,
+  getConfiguredSpecialItemId,
   openChest,
   getRecentMatches,
   recordPvpMatch,

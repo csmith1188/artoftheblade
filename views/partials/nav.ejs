@@ -6,6 +6,9 @@
     <a href="/games" class="nav-link <%= activeNav === 'games' ? 'is-active' : '' %>">Games</a>
     <a href="/inventory" class="nav-link <%= activeNav === 'inventory' ? 'is-active' : '' %>">Inventory</a>
     <a href="/profile" class="nav-link <%= activeNav === 'profile' ? 'is-active' : '' %>">Profile</a>
+    <% if (typeof isTeacher !== 'undefined' && isTeacher) { %>
+      <a href="/teacher" class="nav-link <%= activeNav === 'teacher' ? 'is-active' : '' %>">Teacher</a>
+    <% } %>
     <span class="nav-user" title="Signed in via Formbar"><%= user %></span>
     <a href="/logout" class="nav-link nav-logout">Log Out</a>
   </nav>

@@ -1,10 +1,17 @@
 import { ARENA_RADIUS, TOP_RADIUS, polarToCartesian } from "./shared/physics.js";
 import { sampleBowl } from "./shared/bowl.js";
+import {
+  compileSpecialHooks,
+  runTrailHook,
+  runCollisionFxHook,
+} from "./shared/special-parts/hooks.js";
+import { getSpecialById } from "./shared/special-parts/index.js";
 
 const COLORS = ["#e85d04", "#00b4d8"];
 const RING_COLORS = ["rgba(143,163,181,0.12)", "rgba(143,163,181,0.08)", "rgba(143,163,181,0.05)"];
 const FLOOR_LOW = [42, 61, 82];   // #2a3d52 (center / h=0)
 const FLOOR_HIGH = [13, 20, 28];  // #0d141c (rim / h=1)
+const SPARK_DT = 1 / 30;
 
 function bowlFloorColor(h) {
   const t = Math.max(0, Math.min(1, h));
@@ -19,13 +26,57 @@ function bowlFloorColor(h) {
  */
 export function createRenderer(canvas) {
   const ctx = canvas.getContext("2d");
-  /** @type {{ x: number, y: number, color: string }[][]} */
+  /** @type {{ x: number, y: number, color: string, mode?: string, spin?: number, radius?: number }[][]} */
   const trails = [[], []];
+  /** @type {{ x: number, y: number, vx: number, vy: number, life: number, color: string }[]} */
+  let sparks = [];
+  /** @type {Array<ReturnType<typeof compileSpecialHooks>|null>} */
+  let specialHooks = [null, null];
+  /** @type {Array<object|null>} */
+  let specialParts = [null, null];
+  /** @type {number[]} */
+  const trailTick = [0, 0];
   const TRAIL_MAX = 14;
+  const PHANTOM_TRAIL_MAX = 6;
 
   function clearTrails() {
     trails[0] = [];
     trails[1] = [];
+    sparks = [];
+    trailTick[0] = 0;
+    trailTick[1] = 0;
+  }
+
+  /**
+   * @param {(string|null|undefined)[]} specialIds
+   */
+  function setSpecials(specialIds = []) {
+    specialParts = [0, 1].map((i) => getSpecialById(specialIds[i]));
+    specialHooks = specialParts.map((part) => (part ? compileSpecialHooks(part) : null));
+  }
+
+  /**
+   * @param {import('./physics.js').Top[]} tops
+   * @param {number} intensity
+   * @param {{ x: number, y: number }[]} [screenPositions]
+   */
+  function spawnCollisionFx(tops, intensity, screenPositions = []) {
+    if (!(intensity > 0)) return;
+    tops.forEach((top, i) => {
+      if (!top?.alive || !specialHooks[i]?.onCollisionFx) return;
+      const pos = screenPositions[i] || { x: 0, y: 0 };
+      const speed = Math.hypot(Number(top.vr) || 0, Number(top.vt) || 0);
+      const next = runCollisionFxHook(specialHooks[i], {
+        x: pos.x,
+        y: pos.y,
+        spin: top.spin,
+        speed,
+        intensity,
+        heading: Math.atan2(Number(top.vt) || 0, Number(top.vr) || 0) + (Number(top.theta) || 0),
+        radius: TOP_RADIUS,
+      });
+      if (next.length) sparks.push(...next);
+    });
   }
 
   /**
@@ -91,33 +142,95 @@ export function createRenderer(canvas) {
     ctx.lineTo(cx, cy + 16);
     ctx.stroke();
 
+    const screenPositions = tops.map((top) => polarToCartesian(top.r, top.theta, cx, cy));
+
+    // Advance sparks
+    if (sparks.length) {
+      sparks = sparks
+        .map((s) => ({
+          ...s,
+          x: s.x + s.vx,
+          y: s.y + s.vy,
+          vx: s.vx * 0.94,
+          vy: s.vy * 0.94,
+          life: s.life - SPARK_DT,
+        }))
+        .filter((s) => s.life > 0);
+    }
+
     tops.forEach((top, i) => {
-      const { x, y } = polarToCartesian(top.r, top.theta, cx, cy);
+      const { x, y } = screenPositions[i];
       const color = COLORS[i];
+      const special = specialParts[i];
 
       if (opts.fighting && top.alive) {
-        trails[i].push({ x, y, color });
-        if (trails[i].length > TRAIL_MAX) trails[i].shift();
+        trailTick[i] += 1;
+        const sample = runTrailHook(
+          specialHooks[i],
+          { spin: top.spin, radius: TOP_RADIUS, speed: Math.hypot(top.vr || 0, top.vt || 0) },
+          { x, y, color, mode: "trail" }
+        );
+
+        if (Array.isArray(sample.particles) && sample.particles.length) {
+          sparks.push(...sample.particles);
+        }
+
+        const phantomEvery = Math.max(2, Number(special?.phantomEvery) || 4);
+        const isPhantom = sample.mode === "phantom";
+        const keepSample = !isPhantom || trailTick[i] % phantomEvery === 0;
+        if (keepSample) {
+          trails[i].push(sample);
+          const maxLen = isPhantom ? PHANTOM_TRAIL_MAX : TRAIL_MAX;
+          while (trails[i].length > maxLen) trails[i].shift();
+        }
       }
 
-      // Trail
+      // Trail / phantom ghosts
       const trail = trails[i];
       for (let t = 0; t < trail.length; t++) {
         const p = trail[t];
-        const alpha = ((t + 1) / trail.length) * 0.35;
-        ctx.fillStyle = color;
-        ctx.globalAlpha = alpha;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, TOP_RADIUS * 0.35 * ((t + 1) / trail.length), 0, Math.PI * 2);
-        ctx.fill();
+        const fade = (t + 1) / trail.length;
+        if (p.mode === "phantom") {
+          // Older samples (lower t) are more faded; newest ghost is still translucent.
+          const ghostAlpha = 0.06 + fade * 0.18;
+          drawTop(
+            ctx,
+            p.x,
+            p.y,
+            {
+              ...top,
+              angle: p.spin != null ? p.spin * 0.08 + t * 0.2 : top.angle,
+              alive: true,
+            },
+            p.color || color,
+            ghostAlpha
+          );
+        } else {
+          ctx.fillStyle = p.color || color;
+          ctx.globalAlpha = fade * 0.35;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, TOP_RADIUS * 0.35 * fade, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.globalAlpha = 1;
 
       drawTop(ctx, x, y, top, color);
     });
+
+    // Sparks / tail particles on top of tops
+    for (const s of sparks) {
+      const size = Number(s.size) > 0 ? Number(s.size) : 2.2;
+      ctx.globalAlpha = Math.max(0, Math.min(1, s.life * 2.4));
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
 
-  return { draw, clearTrails };
+  return { draw, clearTrails, setSpecials, spawnCollisionFx };
 }
 
 /**
@@ -227,9 +340,11 @@ export function createBowlProfileRenderer(canvas) {
  * @param {number} y
  * @param {import('./physics.js').Top} top
  * @param {string} color
+ * @param {number} [opacity=1] multiplied with alive/dead alpha
  */
-function drawTop(ctx, x, y, top, color) {
-  const alpha = top.alive ? 1 : 0.35;
+function drawTop(ctx, x, y, top, color, opacity = 1) {
+  const base = top.alive ? 1 : 0.35;
+  const alpha = Math.max(0, Math.min(1, base * opacity));
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(top.angle);
